@@ -10,16 +10,16 @@
   <div id="app">
     <header>
       <h1>YouTube DJ <span class="hybrid-badge" title="Web Audio API for precise mixing, YouTube for visuals">HYBRID AUDIO</span>
-        <span class="midi-badge" id="midi-badge" title="No MIDI controller connected" onclick="toggleMidiPanel()">MIDI</span>
+        <button type="button" class="midi-badge" id="midi-badge" title="MIDI controller: not connected" onclick="toggleMidiPanel()">MIDI</button>
       </h1>
-      <div id="playlist-input">
-        <input type="text" id="playlist-url" placeholder="Paste YouTube playlist URL..." />
-        <button id="load-btn" onclick="loadPlaylist()">Load Playlist</button>
-        <button id="demo-btn" onclick="loadDemo()">Demo Playlist</button>
-        <button id="offline-btn" onclick="loadOfflineDemo()">Offline Demo</button>
-      </div>
+      <form id="playlist-input" onsubmit="loadPlaylist(); return false;">
+        <input type="text" id="playlist-url" placeholder="Paste YouTube playlist URL..." autocomplete="off" spellcheck="false" />
+        <button type="submit" id="load-btn">Load Playlist</button>
+        <button type="button" id="demo-btn" onclick="loadDemo()">Demo Playlist</button>
+        <button type="button" id="offline-btn" onclick="loadOfflineDemo()">Offline Demo</button>
+      </form>
       <div id="status-bar">
-        <span id="status-text">Ready</span>
+        <span id="status-text" role="status">Ready</span>
         <div id="progress-bar"><div id="progress-fill"></div></div>
       </div>
     </header>
@@ -30,6 +30,7 @@
         <div class="deck" id="deck-a">
           <div class="deck-label">DECK A</div>
           <div class="deck-video">
+            <div class="deck-art" id="art-a"></div>
             <div id="player-a"></div>
           </div>
           <div class="deck-info">
@@ -48,30 +49,52 @@
               <div class="level-fill" id="level-a"></div>
             </div>
           </div>
+          <div class="deck-transport">
+            <button type="button" class="transport-btn play-btn" id="play-a" onclick="deckPlay('a')" title="Play / pause">&#9654;</button>
+            <button type="button" class="transport-btn" id="cue-a" onclick="deckCue('a')" title="Stop and return to the cue point">CUE</button>
+            <button type="button" class="transport-btn" id="sync-a" onclick="deckSync('a')" title="Match tempo and beats to deck B">SYNC</button>
+            <span class="hotcues" id="hotcues-a">
+              <button type="button" class="hotcue-btn" data-n="1" onclick="deckHotcue('a',1,event)" title="Hot cue 1 (shift-click clears)">1</button>
+              <button type="button" class="hotcue-btn" data-n="2" onclick="deckHotcue('a',2,event)" title="Hot cue 2 (shift-click clears)">2</button>
+              <button type="button" class="hotcue-btn" data-n="3" onclick="deckHotcue('a',3,event)" title="Hot cue 3 (shift-click clears)">3</button>
+              <button type="button" class="hotcue-btn" data-n="4" onclick="deckHotcue('a',4,event)" title="Hot cue 4 (shift-click clears)">4</button>
+            </span>
+          </div>
+          <div class="deck-tempo">
+            <label for="tempo-a">Tempo</label>
+            <input type="range" class="tempo-slider" id="tempo-a" min="-8" max="8" step="0.1" value="0"
+              oninput="setTempo('a', this.value)" ondblclick="setTempo('a', 0)" title="Tempo ±8% (double-click to reset)" />
+            <span class="rate-display" id="rate-a">1.000x</span>
+          </div>
           <div class="deck-eq">
-            <div class="eq-knob"><label>HI</label><input type="range" class="eq-slider" id="eq-high-a" min="0" max="200" value="100" oninput="setEQ('a','high',this.value)" /></div>
-            <div class="eq-knob"><label>MID</label><input type="range" class="eq-slider" id="eq-mid-a" min="0" max="200" value="100" oninput="setEQ('a','mid',this.value)" /></div>
-            <div class="eq-knob"><label>LO</label><input type="range" class="eq-slider" id="eq-low-a" min="0" max="200" value="100" oninput="setEQ('a','low',this.value)" /></div>
+            <div class="eq-knob"><label for="eq-high-a">HI</label><input type="range" class="eq-slider" id="eq-high-a" min="0" max="200" value="100" oninput="setEQ('a','high',this.value)" ondblclick="setEQ('a','high',100)" /></div>
+            <div class="eq-knob"><label for="eq-mid-a">MID</label><input type="range" class="eq-slider" id="eq-mid-a" min="0" max="200" value="100" oninput="setEQ('a','mid',this.value)" ondblclick="setEQ('a','mid',100)" /></div>
+            <div class="eq-knob"><label for="eq-low-a">LO</label><input type="range" class="eq-slider" id="eq-low-a" min="0" max="200" value="100" oninput="setEQ('a','low',this.value)" ondblclick="setEQ('a','low',100)" /></div>
           </div>
           <div class="deck-controls">
+            <label for="vol-a">Vol</label>
             <input type="range" class="volume-slider" id="vol-a" min="0" max="100" value="100"
               oninput="setVolume('a', this.value)" />
-            <label>Vol</label>
-            <span class="rate-display" id="rate-a">1.000x</span>
           </div>
         </div>
 
         <div id="mixer">
           <div id="crossfader-container">
-            <label>Crossfader</label>
-            <input type="range" id="crossfader" min="0" max="100" value="0"
+            <label for="crossfader">Crossfader</label>
+            <input type="range" id="crossfader" min="0" max="100" value="0" step="0.5"
               oninput="setCrossfade(this.value)" />
             <div class="crossfade-labels"><span>A</span><span>B</span></div>
           </div>
           <div id="mix-controls">
-            <button onclick="startAutoMix()" id="automix-btn">AUTO MIX</button>
-            <button onclick="triggerTransition()" id="transition-btn">TRANSITION NOW</button>
-            <button onclick="stopMix()" id="stop-btn">STOP</button>
+            <button type="button" onclick="startAutoMix()" id="automix-btn">AUTO MIX</button>
+            <button type="button" onclick="triggerTransition()" id="transition-btn">TRANSITION NOW</button>
+            <button type="button" onclick="stopMix()" id="stop-btn">STOP</button>
+          </div>
+          <button type="button" onclick="toggleKeyLock()" id="keylock-btn" class="active" aria-pressed="true"
+            title="Key lock ON: tracks keep their pitch when their tempo is matched. OFF: pitch follows tempo like a turntable, and beats line up most tightly.">KEY LOCK</button>
+          <div id="master-container">
+            <label for="master-vol">Master</label>
+            <input type="range" id="master-vol" min="0" max="100" value="100" oninput="setMaster(this.value)" />
           </div>
           <div id="transition-info">
             <div id="transition-type">-</div>
@@ -82,6 +105,7 @@
         <div class="deck" id="deck-b">
           <div class="deck-label">DECK B</div>
           <div class="deck-video">
+            <div class="deck-art" id="art-b"></div>
             <div id="player-b"></div>
           </div>
           <div class="deck-info">
@@ -100,43 +124,51 @@
               <div class="level-fill" id="level-b"></div>
             </div>
           </div>
-          <div class="deck-eq">
-            <div class="eq-knob"><label>HI</label><input type="range" class="eq-slider" id="eq-high-b" min="0" max="200" value="100" oninput="setEQ('b','high',this.value)" /></div>
-            <div class="eq-knob"><label>MID</label><input type="range" class="eq-slider" id="eq-mid-b" min="0" max="200" value="100" oninput="setEQ('b','mid',this.value)" /></div>
-            <div class="eq-knob"><label>LO</label><input type="range" class="eq-slider" id="eq-low-b" min="0" max="200" value="100" oninput="setEQ('b','low',this.value)" /></div>
+          <div class="deck-transport">
+            <button type="button" class="transport-btn play-btn" id="play-b" onclick="deckPlay('b')" title="Play / pause">&#9654;</button>
+            <button type="button" class="transport-btn" id="cue-b" onclick="deckCue('b')" title="Stop and return to the cue point">CUE</button>
+            <button type="button" class="transport-btn" id="sync-b" onclick="deckSync('b')" title="Match tempo and beats to deck A">SYNC</button>
+            <span class="hotcues" id="hotcues-b">
+              <button type="button" class="hotcue-btn" data-n="1" onclick="deckHotcue('b',1,event)" title="Hot cue 1 (shift-click clears)">1</button>
+              <button type="button" class="hotcue-btn" data-n="2" onclick="deckHotcue('b',2,event)" title="Hot cue 2 (shift-click clears)">2</button>
+              <button type="button" class="hotcue-btn" data-n="3" onclick="deckHotcue('b',3,event)" title="Hot cue 3 (shift-click clears)">3</button>
+              <button type="button" class="hotcue-btn" data-n="4" onclick="deckHotcue('b',4,event)" title="Hot cue 4 (shift-click clears)">4</button>
+            </span>
           </div>
-          <div class="deck-controls">
-            <input type="range" class="volume-slider" id="vol-b" min="0" max="100" value="100"
-              oninput="setVolume('b', this.value)" />
-            <label>Vol</label>
+          <div class="deck-tempo">
+            <label for="tempo-b">Tempo</label>
+            <input type="range" class="tempo-slider" id="tempo-b" min="-8" max="8" step="0.1" value="0"
+              oninput="setTempo('b', this.value)" ondblclick="setTempo('b', 0)" title="Tempo ±8% (double-click to reset)" />
             <span class="rate-display" id="rate-b">1.000x</span>
           </div>
+          <div class="deck-eq">
+            <div class="eq-knob"><label for="eq-high-b">HI</label><input type="range" class="eq-slider" id="eq-high-b" min="0" max="200" value="100" oninput="setEQ('b','high',this.value)" ondblclick="setEQ('b','high',100)" /></div>
+            <div class="eq-knob"><label for="eq-mid-b">MID</label><input type="range" class="eq-slider" id="eq-mid-b" min="0" max="200" value="100" oninput="setEQ('b','mid',this.value)" ondblclick="setEQ('b','mid',100)" /></div>
+            <div class="eq-knob"><label for="eq-low-b">LO</label><input type="range" class="eq-slider" id="eq-low-b" min="0" max="200" value="100" oninput="setEQ('b','low',this.value)" ondblclick="setEQ('b','low',100)" /></div>
+          </div>
+          <div class="deck-controls">
+            <label for="vol-b">Vol</label>
+            <input type="range" class="volume-slider" id="vol-b" min="0" max="100" value="100"
+              oninput="setVolume('b', this.value)" />
+          </div>
         </div>
-      </div>
-
-      <!-- Track List / Queue -->
-      <div id="track-panel">
-        <div id="track-list-header">
-          <h2>Playlist</h2>
-          <button onclick="analyzeAll()" id="analyze-btn">Analyze All</button>
-          <button onclick="toggleDebug()" id="debug-toggle">Debug Panel</button>
-        </div>
-        <div id="track-list"></div>
       </div>
 
       <!-- MIDI Controller Panel -->
       <div id="midi-panel" class="hidden">
         <h2>MIDI Controller <span id="midi-device-name">Not connected</span></h2>
         <div id="midi-status">
-          <p>Connect a MIDI controller (USB or Bluetooth) to use hardware controls.</p>
+          <p id="midi-support"></p>
           <p id="midi-last-msg"></p>
         </div>
         <div id="midi-learn-section">
           <h3>MIDI Learn</h3>
-          <p>Click a control below, then move the knob/button on your controller to map it.</p>
+          <p>Click a control below, then move the knob or press the button on your controller to map it.</p>
           <div id="midi-learn-grid"></div>
           <div id="midi-learn-status"></div>
-          <button onclick="clearMidiMapping()">Reset All Mappings</button>
+          <button type="button" onclick="connectMidi()" id="midi-connect-btn">Connect MIDI</button>
+          <button type="button" onclick="clearMidiMapping()">Reset All Mappings</button>
+          <label class="midi-option"><input type="checkbox" id="midi-invert-pitch" onchange="setMidiOption('invertPitch', this.checked)" /> Reverse pitch fader direction</label>
         </div>
         <div id="midi-mapping-display">
           <h3>Current Mapping</h3>
@@ -146,18 +178,19 @@
 
       <!-- Debug Panel -->
       <div id="debug-panel" class="hidden">
-        <h2>Mix Debug Tools</h2>
+        <h2>Mix Debug Tools <span id="debug-track-name"></span></h2>
         <div id="debug-tabs">
-          <button class="debug-tab active" onclick="showDebugTab('bpm')">BPM Analysis</button>
-          <button class="debug-tab" onclick="showDebugTab('beats')">Beat Grid</button>
-          <button class="debug-tab" onclick="showDebugTab('energy')">Energy Map</button>
-          <button class="debug-tab" onclick="showDebugTab('transitions')">Transitions</button>
-          <button class="debug-tab" onclick="showDebugTab('mix-log')">Mix Log</button>
+          <button type="button" class="debug-tab active" data-tab="bpm" onclick="showDebugTab('bpm', this)">BPM Analysis</button>
+          <button type="button" class="debug-tab" data-tab="beats" onclick="showDebugTab('beats', this)">Beat Grid</button>
+          <button type="button" class="debug-tab" data-tab="energy" onclick="showDebugTab('energy', this)">Energy Map</button>
+          <button type="button" class="debug-tab" data-tab="transitions" onclick="showDebugTab('transitions', this)">Transitions</button>
+          <button type="button" class="debug-tab" data-tab="mix-log" onclick="showDebugTab('mix-log', this)">Mix Log</button>
+          <button type="button" class="debug-tab" data-tab="system" onclick="showDebugTab('system', this)">System</button>
         </div>
         <div id="debug-content">
           <div id="debug-bpm" class="debug-section">
             <canvas id="bpm-canvas" width="800" height="200"></canvas>
-            <div id="bpm-details"></div>
+            <div id="bpm-details">Click an analyzed track in the playlist to inspect it.</div>
           </div>
           <div id="debug-beats" class="debug-section hidden">
             <canvas id="beat-canvas" width="800" height="300"></canvas>
@@ -167,19 +200,33 @@
             <canvas id="energy-canvas" width="800" height="200"></canvas>
           </div>
           <div id="debug-transitions" class="debug-section hidden">
-            <div id="transition-list"></div>
+            <div id="transition-list">The planned transitions appear here after analysis.</div>
           </div>
           <div id="debug-mix-log" class="debug-section hidden">
             <div id="mix-log"></div>
-            <button onclick="clearMixLog()">Clear Log</button>
-            <button onclick="exportMixLog()">Export Log</button>
+            <button type="button" onclick="clearMixLog()">Clear Log</button>
+            <button type="button" onclick="exportMixLog()">Export Log</button>
+          </div>
+          <div id="debug-system" class="debug-section hidden">
+            <div id="system-info">Loading…</div>
+            <button type="button" onclick="runYouTubeCheck()" id="yt-check-btn">Test YouTube access from the server</button>
+            <pre id="system-probe"></pre>
           </div>
         </div>
       </div>
+      <!-- Track List / Queue -->
+      <div id="track-panel">
+        <div id="track-list-header">
+          <h2>Playlist</h2>
+          <button type="button" onclick="analyzeAll()" id="analyze-btn">Analyze All</button>
+          <button type="button" onclick="toggleDebug()" id="debug-toggle">Debug Panel</button>
+        </div>
+        <div id="track-list"></div>
+      </div>
+
     </main>
   </div>
 
-  <script src="https://www.youtube.com/iframe_api"></script>
   <script src="audio-deck.js"></script>
   <script src="dj-engine.js"></script>
   <script src="midi-controller.js"></script>

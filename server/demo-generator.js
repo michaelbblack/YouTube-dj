@@ -1,310 +1,304 @@
+'use strict';
+
 /**
- * Generate synthetic demo audio and analysis data.
- * Creates WAV files with different musical characteristics (BPM, key, energy)
- * so the DJ mixing engine can be fully tested without YouTube access.
+ * Synthetic demo tracks.
+ *
+ * Each track is a small house-style arrangement (kick, clap, hats, bass, pad,
+ * arp) rendered at an exact tempo and key, so it doubles as ground truth for
+ * the analyzer tests. The Offline Demo writes these as WAV files and then runs
+ * the *real* analyzer on them — nothing about the analysis is faked.
  */
 
 const fs = require('fs');
 const path = require('path');
 
-// Demo track definitions with distinct musical characteristics
 const DEMO_TRACKS = [
-  {
-    id: 'demo_track_1',
-    title: 'Neon Pulse',
-    bpm: 128,
-    key: 'C',
-    mode: 'minor',
-    camelot: '5A',
-    duration: 45,
-    genre: 'electronic/edm',
-    baseFreq: 130.81, // C3
-    character: 'driving',
-  },
-  {
-    id: 'demo_track_2',
-    title: 'Midnight Groove',
-    bpm: 124,
-    key: 'G',
-    mode: 'minor',
-    camelot: '6A',
-    duration: 45,
-    genre: 'house',
-    baseFreq: 196.0, // G3
-    character: 'smooth',
-  },
-  {
-    id: 'demo_track_3',
-    title: 'Solar Flare',
-    bpm: 132,
-    key: 'D',
-    mode: 'major',
-    camelot: '10B',
-    duration: 45,
-    genre: 'trance',
-    baseFreq: 146.83, // D3
-    character: 'energetic',
-  },
-  {
-    id: 'demo_track_4',
-    title: 'Deep Current',
-    bpm: 120,
-    key: 'A',
-    mode: 'minor',
-    camelot: '8A',
-    duration: 45,
-    genre: 'deep house',
-    baseFreq: 220.0, // A3
-    character: 'mellow',
-  },
-  {
-    id: 'demo_track_5',
-    title: 'Crystal Rain',
-    bpm: 126,
-    key: 'E',
-    mode: 'minor',
-    camelot: '9A',
-    duration: 45,
-    genre: 'progressive',
-    baseFreq: 164.81, // E3
-    character: 'atmospheric',
-  },
+  { id: 'demo_track_1', title: 'Neon Pulse', bpm: 128, root: 0, mode: 'minor', bars: 24, leadIn: 0.3, seed: 11 },   // C minor  (5A)
+  { id: 'demo_track_2', title: 'Midnight Groove', bpm: 124, root: 7, mode: 'minor', bars: 24, leadIn: 0.45, seed: 23 }, // G minor (6A)
+  { id: 'demo_track_3', title: 'Solar Flare', bpm: 132, root: 2, mode: 'major', bars: 24, leadIn: 0.2, seed: 37 },   // D major (10B)
+  { id: 'demo_track_4', title: 'Deep Current', bpm: 120, root: 9, mode: 'minor', bars: 24, leadIn: 0.55, seed: 41 },  // A minor (8A)
+  { id: 'demo_track_5', title: 'Crystal Rain', bpm: 126, root: 4, mode: 'minor', bars: 24, leadIn: 0.35, seed: 53 },  // E minor (9A)
 ];
 
-/**
- * Generate a WAV file with a synthesized beat pattern.
- * Creates a rhythmic pattern with kick, hi-hat, and bass tones.
- */
-function generateWav(track, outputPath) {
-  const sampleRate = 44100;
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const duration = track.duration;
-  const numSamples = sampleRate * duration;
+const KEY_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-  // Create sample buffer
-  const samples = new Float64Array(numSamples);
-  const beatInterval = 60.0 / track.bpm;
-  const samplesPerBeat = Math.round(sampleRate * beatInterval);
-
-  for (let i = 0; i < numSamples; i++) {
-    const t = i / sampleRate;
-    const beatPos = t / beatInterval;
-    const beatFrac = beatPos % 1;
-    const beatNum = Math.floor(beatPos);
-    let sample = 0;
-
-    // Kick drum on every beat (low frequency burst)
-    if (beatFrac < 0.08) {
-      const kickEnv = 1 - beatFrac / 0.08;
-      const kickFreq = 60 * (1 + kickEnv * 2); // Pitch bend down
-      sample += Math.sin(2 * Math.PI * kickFreq * t) * kickEnv * kickEnv * 0.6;
-    }
-
-    // Hi-hat on offbeats (noise burst)
-    const offbeatFrac = (beatPos + 0.5) % 1;
-    if (offbeatFrac < 0.03) {
-      const hatEnv = 1 - offbeatFrac / 0.03;
-      // Simple noise approximation using high-frequency sines
-      sample += (Math.sin(t * 8000) * 0.3 + Math.sin(t * 12000) * 0.2 + Math.sin(t * 15000) * 0.15) * hatEnv * 0.25;
-    }
-
-    // Closed hi-hat on every 16th note (subtle)
-    const sixteenthFrac = (beatPos * 4) % 1;
-    if (sixteenthFrac < 0.015) {
-      const tickEnv = 1 - sixteenthFrac / 0.015;
-      sample += Math.sin(t * 10000) * tickEnv * 0.08;
-    }
-
-    // Bass line - plays a pattern based on the track's base frequency
-    const barPos = (beatNum % 4);
-    const bassFreq = track.baseFreq * (barPos === 0 ? 1 : barPos === 2 ? 1.25 : barPos === 3 ? 0.75 : 1);
-    if (beatFrac < 0.4) {
-      const bassEnv = beatFrac < 0.02 ? beatFrac / 0.02 : Math.max(0, 1 - (beatFrac - 0.02) / 0.38);
-      sample += Math.sin(2 * Math.PI * bassFreq * t) * bassEnv * 0.35;
-      // Add slight harmonics
-      sample += Math.sin(4 * Math.PI * bassFreq * t) * bassEnv * 0.1;
-    }
-
-    // Pad/chord tone (sustained, filtered)
-    const padFreq = track.baseFreq * 2;
-    const padAmp = 0.08 + 0.04 * Math.sin(2 * Math.PI * t / 8); // Slow LFO
-    sample += Math.sin(2 * Math.PI * padFreq * t) * padAmp;
-    sample += Math.sin(2 * Math.PI * padFreq * 1.5 * t) * padAmp * 0.5; // Fifth
-    if (track.mode === 'minor') {
-      sample += Math.sin(2 * Math.PI * padFreq * 1.2 * t) * padAmp * 0.4; // Minor third
-    } else {
-      sample += Math.sin(2 * Math.PI * padFreq * 1.26 * t) * padAmp * 0.4; // Major third
-    }
-
-    // Energy shape: fade in first 4 beats, fade out last 4 beats
-    const fadeBeats = 4;
-    const fadeInEnd = fadeBeats * beatInterval;
-    const fadeOutStart = duration - fadeBeats * beatInterval;
-    let envelope = 1;
-    if (t < fadeInEnd) envelope = t / fadeInEnd;
-    if (t > fadeOutStart) envelope = (duration - t) / (fadeBeats * beatInterval);
-
-    samples[i] = sample * envelope;
-  }
-
-  // Normalize
-  let maxAbs = 0;
-  for (let i = 0; i < numSamples; i++) {
-    if (Math.abs(samples[i]) > maxAbs) maxAbs = Math.abs(samples[i]);
-  }
-  const normFactor = maxAbs > 0 ? 0.9 / maxAbs : 1;
-
-  // Write WAV file
-  const dataSize = numSamples * numChannels * (bitsPerSample / 8);
-  const buffer = Buffer.alloc(44 + dataSize);
-
-  // WAV header
-  buffer.write('RIFF', 0);
-  buffer.writeUInt32LE(36 + dataSize, 4);
-  buffer.write('WAVE', 8);
-  buffer.write('fmt ', 12);
-  buffer.writeUInt32LE(16, 16); // Subchunk1Size
-  buffer.writeUInt16LE(1, 20);  // PCM format
-  buffer.writeUInt16LE(numChannels, 22);
-  buffer.writeUInt32LE(sampleRate, 24);
-  buffer.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28);
-  buffer.writeUInt16LE(numChannels * (bitsPerSample / 8), 32);
-  buffer.writeUInt16LE(bitsPerSample, 34);
-  buffer.write('data', 36);
-  buffer.writeUInt32LE(dataSize, 40);
-
-  // Write samples
-  for (let i = 0; i < numSamples; i++) {
-    const val = Math.max(-1, Math.min(1, samples[i] * normFactor));
-    const intVal = Math.round(val * 32767);
-    buffer.writeInt16LE(intVal, 44 + i * 2);
-  }
-
-  fs.writeFileSync(outputPath, buffer);
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
+const midiToHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
 /**
- * Generate analysis JSON for a demo track.
+ * Render one track.
+ * @returns {{samples: Float32Array, sampleRate: number, truth: object}}
  */
-function generateAnalysis(track) {
-  const beatInterval = 60.0 / track.bpm;
-  const numBeats = Math.floor(track.duration / beatInterval);
+function synthesizeTrack(spec) {
+  const sr = spec.sampleRate || 44100;
+  const bpm = spec.bpm;
+  const bars = spec.bars || 24;
+  const leadIn = spec.leadIn === undefined ? 0.3 : spec.leadIn;
+  const beat = 60 / bpm;
+  const totalBeats = bars * 4;
+  const duration = leadIn + totalBeats * beat + 0.6;
+  const n = Math.ceil(duration * sr);
+  const out = new Float32Array(n);
+  const rand = mulberry32(spec.seed || 1);
+  const TWO_PI = 2 * Math.PI;
 
-  // Generate beat grid
-  const beatGrid = [];
-  for (let i = 0; i < numBeats; i++) {
-    beatGrid.push(parseFloat((i * beatInterval).toFixed(4)));
+  const beatTime = (b) => leadIn + b * beat;
+  const add = (t, len, fn) => {
+    const start = Math.round(t * sr);
+    const count = Math.round(len * sr);
+    for (let i = 0; i < count; i++) {
+      const idx = start + i;
+      if (idx < 0 || idx >= n) continue;
+      out[idx] += fn(i / sr, i);
+    }
+  };
+
+  // Arrangement, in bars (scaled to the requested length):
+  // intro (drums only) → main A → short breakdown → main B → outro (drums + bass).
+  const introEnd = Math.max(2, Math.round(bars / 6));
+  const breakStart = Math.max(introEnd + 2, Math.round(bars / 2));
+  const breakEnd = breakStart + Math.max(1, Math.round(bars / 12));
+  const outroStart = Math.max(breakEnd + 2, bars - Math.max(2, Math.round(bars / 6)));
+  const section = (bar) => {
+    if (bar < introEnd) return 'intro';
+    if (bar >= outroStart) return 'outro';
+    if (bar >= breakStart && bar < breakEnd) return 'break';
+    return bar < breakStart ? 'mainA' : 'mainB';
+  };
+
+  // Harmony: i–iv–i–V in minor, I–IV–I–V in major (unambiguous tonic).
+  const minor = spec.mode === 'minor';
+  const chordFor = (bar) => {
+    const step = bar % 4;
+    if (step === 1) return { root: spec.root + 5, third: minor ? 3 : 4 };
+    if (step === 3) return { root: spec.root + 7, third: 4 };
+    return { root: spec.root, third: minor ? 3 : 4 };
+  };
+
+  for (let bar = 0; bar < bars; bar++) {
+    const sec = section(bar);
+    const chord = chordFor(bar);
+    const drums = sec !== 'break';
+    const hasBass = sec === 'mainA' || sec === 'mainB' || sec === 'outro';
+    const hasPad = sec === 'mainA' || sec === 'mainB' || sec === 'break';
+    const hasArp = sec === 'mainB' || sec === 'break';
+    const hasClap = sec === 'mainA' || sec === 'mainB';
+
+    // Pad: one chord per bar, changing exactly on the bar line.
+    if (hasPad) {
+      const base = 48 + (((chord.root % 12) + 12) % 12); // octave 3
+      const notes = [base, base + chord.third, base + 7];
+      const len = 4 * beat;
+      for (const note of notes) {
+        const f = midiToHz(note);
+        add(beatTime(bar * 4), len, (t) => {
+          const env = Math.min(1, t / 0.04) * Math.min(1, (len - t) / 0.06);
+          return (Math.sin(TWO_PI * f * t) + 0.3 * Math.sin(TWO_PI * 2 * f * t)) * 0.06 * env;
+        });
+      }
+    }
+
+    for (let b = 0; b < 4; b++) {
+      const gb = bar * 4 + b;
+      const t0 = beatTime(gb);
+
+      if (drums) {
+        // Kick: pitch-swept sine with a short click.
+        let phase = 0;
+        add(t0, 0.32, (t) => {
+          const f = 46 + 120 * Math.exp(-t / 0.028);
+          phase += (TWO_PI * f) / sr;
+          const env = Math.exp(-t / 0.1);
+          const click = t < 0.003 ? (rand() * 2 - 1) * 0.35 * (1 - t / 0.003) : 0;
+          return Math.sin(phase) * env * 0.85 + click;
+        });
+        // Off-beat hat and quieter sixteenths.
+        for (const [off, amp, decay] of [[0.5, 0.11, 0.025], [0.25, 0.04, 0.012], [0.75, 0.04, 0.012]]) {
+          let prev = 0;
+          add(t0 + off * beat, 0.08, (t) => {
+            const noise = rand() * 2 - 1;
+            const hp = noise - prev; // crude high-pass
+            prev = noise;
+            return hp * amp * Math.exp(-t / decay);
+          });
+        }
+      }
+
+      if (hasClap && (b === 1 || b === 3)) {
+        let lp = 0;
+        add(t0, 0.16, (t) => {
+          const noise = rand() * 2 - 1;
+          lp += 0.35 * (noise - lp); // crude band-limit
+          return lp * 0.3 * Math.exp(-t / 0.045);
+        });
+      }
+
+      if (hasBass) {
+        // Off-beat bass on the chord root.
+        const f = midiToHz(36 + (((chord.root % 12) + 12) % 12)); // octave 2
+        const len = 0.45 * beat;
+        add(t0 + 0.5 * beat, len, (t) => {
+          const env = Math.min(1, t / 0.006) * Math.max(0, 1 - t / len);
+          return (Math.sin(TWO_PI * f * t) + 0.35 * Math.sin(TWO_PI * 2 * f * t) + 0.15 * Math.sin(TWO_PI * 3 * f * t)) * 0.3 * env;
+        });
+      }
+
+      if (hasArp) {
+        const base = 72 + (((chord.root % 12) + 12) % 12); // octave 5
+        const tones = [0, chord.third, 7, 12];
+        for (let s = 0; s < 4; s++) {
+          const f = midiToHz(base + tones[(gb * 4 + s) % 4]);
+          add(t0 + (s / 4) * beat, 0.2, (t) => Math.sin(TWO_PI * f * t) * 0.045 * Math.exp(-t / 0.06));
+        }
+      }
+    }
   }
 
-  // Generate beat times (slightly humanized for realism)
-  const beats = beatGrid.map(b => parseFloat((b + (Math.random() - 0.5) * 0.005).toFixed(4)));
-
-  // Generate energy sections (every 4 seconds)
-  const energySections = [];
-  const sectionLen = 4;
-  for (let t = 0; t < track.duration; t += sectionLen) {
-    const progress = t / track.duration;
-    // Energy arc: build up -> peak -> sustain -> fade
-    let energy;
-    if (progress < 0.1) energy = 0.2 + progress * 3;
-    else if (progress < 0.3) energy = 0.5 + (progress - 0.1) * 2.5;
-    else if (progress < 0.7) energy = 0.8 + Math.sin(progress * Math.PI * 4) * 0.15;
-    else if (progress < 0.85) energy = 0.9 - (progress - 0.7) * 2;
-    else energy = 0.6 - (progress - 0.85) * 3;
-    energy = Math.max(0.1, Math.min(1.0, energy));
-
-    energySections.push({
-      time: t,
-      energy: energy * 0.15,
-      brightness: 1500 + energy * 2500,
-      energy_norm: energy,
-    });
+  // Normalise and guard the edges against clicks.
+  let peak = 0;
+  for (let i = 0; i < n; i++) if (Math.abs(out[i]) > peak) peak = Math.abs(out[i]);
+  const norm = peak > 0 ? 0.89 / peak : 1;
+  const edge = Math.round(0.01 * sr);
+  for (let i = 0; i < n; i++) {
+    let g = norm;
+    if (i < edge) g *= i / edge;
+    if (i > n - edge) g *= (n - i) / edge;
+    out[i] *= g;
   }
 
-  // Segments
-  const segments = energySections.map((s, i) => {
-    let type;
-    if (s.energy_norm < 0.3) type = 'breakdown';
-    else if (s.energy_norm > 0.8) type = 'peak';
-    else if (i > 0 && s.energy_norm - energySections[i-1].energy_norm > 0.3) type = 'buildup';
-    else if (i > 0 && energySections[i-1].energy_norm - s.energy_norm > 0.3) type = 'drop';
-    else type = 'mid';
-    return { time: s.time, type, energy: s.energy_norm };
-  });
-
+  const beats = [];
+  for (let b = 0; b < totalBeats; b++) beats.push(beatTime(b));
   return {
-    video_id: track.id,
-    duration: track.duration,
-    bpm: track.bpm,
-    beats,
-    beat_grid: beatGrid,
-    beat_interval: parseFloat(beatInterval.toFixed(4)),
-    key: {
-      key: track.key,
-      mode: track.mode,
-      camelot: track.camelot,
-      confidence: 0.85 + Math.random() * 0.1,
-    },
-    energy_sections: energySections,
-    transitions: {
-      mix_in: beatGrid[4] || 0, // Start at beat 5
-      mix_out: beatGrid[Math.max(0, numBeats - 8)] || track.duration * 0.85,
-      segments,
-    },
-    genre: {
-      genre_hint: track.genre,
-      spectral_centroid: 2000 + Math.random() * 1500,
-      spectral_rolloff: 4000 + Math.random() * 3000,
-      zero_crossing_rate: 0.05 + Math.random() * 0.08,
-      rms_energy: 0.05 + Math.random() * 0.1,
-    },
-    debug: {
-      bpm_strategies: {
-        default: track.bpm + (Math.random() - 0.5) * 2,
-        onset: track.bpm + (Math.random() - 0.5) * 1,
-        tempogram: track.bpm + (Math.random() - 0.5) * 3,
-        percussive: track.bpm + (Math.random() - 0.5) * 1.5,
-      },
-      chosen_strategy: 'onset',
-      audio_path: `(synthetic demo)`,
-      synthetic: true,
+    samples: out,
+    sampleRate: sr,
+    truth: {
+      bpm,
+      beatInterval: beat,
+      firstBeat: leadIn,
+      beats,
+      key: KEY_NAMES[((spec.root % 12) + 12) % 12],
+      mode: spec.mode,
+      duration: n / sr,
+      breakBars: [breakStart, breakEnd],
+      introBars: introEnd,
+      outroBar: outroStart,
     },
   };
 }
 
-/**
- * Generate all demo data: audio WAVs + analysis JSONs.
- * Returns the demo playlist for the client.
- */
-function generateAllDemoData(audioDir, analysisDir) {
-  const playlist = [];
+// ---- WAV I/O (16-bit PCM) ----
 
-  for (const track of DEMO_TRACKS) {
-    const wavPath = path.join(audioDir, `${track.id}.wav`);
-    const analysisPath = path.join(analysisDir, `${track.id}.json`);
-
-    // Generate WAV if not cached
-    if (!fs.existsSync(wavPath)) {
-      console.log(`Generating demo audio: ${track.title} (${track.bpm} BPM, ${track.key}${track.mode === 'minor' ? 'm' : ''})`);
-      generateWav(track, wavPath);
-    }
-
-    // Generate analysis JSON if not cached
-    if (!fs.existsSync(analysisPath)) {
-      const analysis = generateAnalysis(track);
-      fs.writeFileSync(analysisPath, JSON.stringify(analysis, null, 2));
-    }
-
-    playlist.push({
-      id: track.id,
-      title: track.title,
-      duration: track.duration,
-      thumbnail: null, // No thumbnail for synthetic tracks
-    });
+function encodeWav(samples, sampleRate) {
+  const dataSize = samples.length * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.max(-1, Math.min(1, samples[i]));
+    buffer.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
   }
+  return buffer;
+}
 
+/** Decode a PCM WAV buffer (8/16/24/32-bit int or 32-bit float) to mono Float32Array. */
+function decodeWav(buffer) {
+  if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error('Not a WAV file');
+  }
+  let pos = 12;
+  let fmt = null;
+  let data = null;
+  while (pos + 8 <= buffer.length) {
+    const id = buffer.toString('ascii', pos, pos + 4);
+    const size = buffer.readUInt32LE(pos + 4);
+    const body = pos + 8;
+    if (id === 'fmt ') {
+      fmt = {
+        format: buffer.readUInt16LE(body),
+        channels: buffer.readUInt16LE(body + 2),
+        sampleRate: buffer.readUInt32LE(body + 4),
+        bits: buffer.readUInt16LE(body + 14),
+      };
+    } else if (id === 'data') {
+      data = buffer.subarray(body, Math.min(buffer.length, body + size));
+    }
+    pos = body + size + (size % 2);
+  }
+  if (!fmt || !data) throw new Error('Malformed WAV file');
+  const bytes = fmt.bits / 8;
+  const frames = Math.floor(data.length / (bytes * fmt.channels));
+  const out = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let c = 0; c < fmt.channels; c++) {
+      const o = (i * fmt.channels + c) * bytes;
+      let v;
+      if (fmt.format === 3 && fmt.bits === 32) v = data.readFloatLE(o);
+      else if (fmt.bits === 16) v = data.readInt16LE(o) / 32768;
+      else if (fmt.bits === 24) v = data.readIntLE(o, 3) / 8388608;
+      else if (fmt.bits === 32) v = data.readInt32LE(o) / 2147483648;
+      else if (fmt.bits === 8) v = (data.readUInt8(o) - 128) / 128;
+      else throw new Error(`Unsupported WAV bit depth: ${fmt.bits}`);
+      sum += v;
+    }
+    out[i] = sum / fmt.channels;
+  }
+  return { samples: out, sampleRate: fmt.sampleRate };
+}
+
+// Bump when the synthesis changes so cached demo audio is regenerated.
+const DEMO_VERSION = 3;
+
+/**
+ * Make sure the demo WAV files exist in `audioDir`.
+ * @returns {Array<{id,title,duration,thumbnail,demo}>} playlist entries
+ */
+function ensureDemoAudio(audioDir, analysisDir) {
+  const stamp = path.join(audioDir, '.demo-version');
+  let current = null;
+  try { current = fs.readFileSync(stamp, 'utf8').trim(); } catch { /* first run */ }
+  const stale = current !== String(DEMO_VERSION);
+
+  const playlist = [];
+  for (const spec of DEMO_TRACKS) {
+    const wavPath = path.join(audioDir, `${spec.id}.wav`);
+    let duration;
+    if (stale || !fs.existsSync(wavPath) || fs.statSync(wavPath).size < 1000) {
+      const { samples, sampleRate } = synthesizeTrack(spec);
+      const tmp = `${wavPath}.tmp`;
+      fs.writeFileSync(tmp, encodeWav(samples, sampleRate));
+      fs.renameSync(tmp, wavPath);
+      duration = samples.length / sampleRate;
+      // The old analysis no longer describes this audio.
+      if (analysisDir) { try { fs.unlinkSync(path.join(analysisDir, `${spec.id}.json`)); } catch { /* none */ } }
+    } else {
+      duration = (fs.statSync(wavPath).size - 44) / 2 / 44100;
+    }
+    playlist.push({ id: spec.id, title: spec.title, duration: Math.round(duration), thumbnail: null, demo: true });
+  }
+  if (stale) fs.writeFileSync(stamp, String(DEMO_VERSION));
   return playlist;
 }
 
-module.exports = { generateAllDemoData, DEMO_TRACKS };
+module.exports = { DEMO_TRACKS, synthesizeTrack, encodeWav, decodeWav, ensureDemoAudio };

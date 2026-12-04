@@ -1,57 +1,130 @@
 # YouTube DJ
 
-Beat-matched mixing of YouTube music videos. Load a playlist, analyze tracks for BPM/key/energy, and play an automated DJ mix with proper transitions.
+Beat-matched mixing of YouTube playlists. Load a playlist, let the server download and analyze the
+audio (tempo, beat grid, key, energy), then play an automatic DJ mix with beat-matched transitions —
+or mix by hand, on screen or with a MIDI controller.
 
-## Features
+Everything runs on Node.js. There is no Python and nothing to install with a system package manager.
 
-- **BPM Detection**: Multi-strategy analysis using librosa (4 different algorithms, median consensus)
-- **Beat Grid**: Computed beat grid with downbeat detection for precise beat matching
-- **Key Detection**: Krumhansl-Kessler key profiles with Camelot wheel mapping
-- **Auto-Mix**: Automatic track ordering by BPM/key compatibility, with scheduled transitions
-- **Transition Types**: Smooth crossfade, blend, double-time, and hard cut depending on BPM difference
-- **Equal-Power Crossfade**: S-curve crossfade with proper equal-power volume curves
-- **Debug Tools**: BPM strategy comparison, beat grid visualization, energy profiles, transition previews, full mix log
-
-## Setup
+## Quick start
 
 ```bash
-# Install Node.js dependencies
 npm install
-
-# Install Python dependencies (for audio analysis)
-pip install librosa numpy scipy yt-dlp
-
-# Install ffmpeg (for audio conversion)
-apt-get install ffmpeg  # or brew install ffmpeg
-
-# Start the server
 npm start
 ```
 
-Open http://localhost:3000 in your browser.
+Open http://localhost:3000.
 
-## Usage
+- **Offline Demo** needs no internet: five synthetic tracks are generated, analyzed by the real
+  analyzer and mixed. Use it to check that audio works in your browser.
+- **Load Playlist** takes a YouTube playlist link (or a single video link).
+- **Demo Playlist** loads five well-known YouTube videos.
 
-1. Paste a YouTube playlist URL and click **Load Playlist**
-2. Click **Analyze All** to download and analyze audio (BPM, key, energy)
-3. Review the analysis in the **Debug Panel** - click any track to see its beat grid
-4. Click **AUTO MIX** to start the automated mix
-5. Use **TRANSITION NOW** to force an immediate transition
-6. Adjust the crossfader manually for manual mixing
+Then: **Analyze All** → **AUTO MIX**.
 
-## Debug Tools
+Requirements: Node.js 22 (20 and newer also work; npm then prints a harmless engine warning).
+`npm install` brings its own ffmpeg; the server downloads the current `yt-dlp` release on first
+start and keeps it up to date.
 
-Click **Debug Panel** to access:
+## How it works
 
-- **BPM Analysis**: Compare results from 4 different BPM detection strategies
-- **Beat Grid**: Visualize detected beats vs computed grid, with consistency scoring
-- **Energy Map**: See energy/brightness profile with segment classification
-- **Transitions**: Review planned transition details (type, BPM match, key compat)
-- **Mix Log**: Full timestamped log of all DJ engine events
+```
+YouTube ──yt-dlp──▶ audio file ──ffmpeg──▶ AAC for playback (stereo, original quality when possible)
+                                    └────▶ mono PCM ──▶ analyzer (worker thread)
+                                                         tempo · beat grid · downbeats · key · energy · mix points
+browser:  two <audio> decks ─▶ EQ ─▶ fader ─▶ crossfader ─▶ master ─▶ limiter ─▶ speakers
+          two muted YouTube players follow the decks for the picture
+```
 
-## Architecture
+- **Hybrid audio.** Sound comes from the server's copy of the audio through the Web Audio API, which
+  allows any playback rate, click-free gain changes and scheduled crossfades. The YouTube players are
+  muted and only show the video.
+- **Analysis** (`server/analyzer.js`, pure JavaScript): mel spectral-flux onsets → autocorrelation
+  tempo, checked against the onsets and refined on long lags → dynamic-programming beat tracking →
+  a constant-tempo grid fit when the track is steady (otherwise the tracked beats are used) →
+  downbeat estimate → key from chroma and Krumhansl-Kessler profiles (Camelot notation).
+- **Mix plan** (`server/mixplan.js`): tracks are ordered for small tempo steps and compatible keys.
+  Each transition is one of: *smooth* / *blend* (beat-matched, 8–16 beats), *double-time*
+  (half/double tempo), *fade* (tempos too far apart to match) or *cut*.
+- **Transitions** (`public/dj-engine.js`): the incoming deck is tempo-matched and started two bars
+  early, silently, so a phase lock can line its beats up with the outgoing track before the fade is
+  audible. The crossfade is an equal-power S-curve scheduled on the audio clock. Afterwards the new
+  track glides back to its own tempo.
+- **Key lock** (button in the mixer). On: tracks keep their pitch when their tempo is matched; the
+  engine compensates for the delay browsers' time-stretching adds. Off: pitch follows tempo like a
+  turntable, which gives the tightest beat alignment.
 
-- **Backend**: Node.js/Express server, yt-dlp for YouTube extraction
-- **Analysis**: Python/librosa for BPM, beat, key, and energy analysis
-- **Frontend**: Dual YouTube IFrame players with JS crossfade engine
-- **Beat Matching**: Playback rate adjustment + beat-grid-aligned transitions
+Analysis runs as background jobs: the page polls for per-track progress, so nothing depends on a
+single long request, and the server stays responsive while it works.
+
+## Using it
+
+1. Paste a playlist link → **Load Playlist**.
+2. **Analyze All**. Each track shows its state (queued → ↓ % → convert → analyze → OK). A red **ERR**
+   badge means that track could not be prepared — hover or click it for the reason.
+3. **AUTO MIX** plays the planned order. **TRANSITION NOW** brings the next transition forward;
+   **STOP** stops.
+4. Manual mixing: the **A** / **B** buttons on a track load it onto a deck. Each deck has play, cue,
+   sync, four hot cues (shift-click clears), a tempo slider (±8 %), a 3-band EQ and a volume fader.
+5. **Debug Panel**: tempo estimates, beat grid with live playhead, energy map, planned transitions,
+   a mix log, and a **System** tab showing the server's tools with a one-click YouTube access test.
+
+## MIDI controllers
+
+Click the **MIDI** badge. Web MIDI works in **Chrome, Edge and Opera** (Firefox needs a permission
+add-on). **Safari and all iPhone/iPad browsers do not support Web MIDI.**
+
+- A built-in mapping for the Hercules DJControl family (Mix, Mix Ultra, Inpulse, Starlight) is used
+  when such a controller is detected: play / cue / sync, volume, crossfader, master, 3-band EQ,
+  pitch fader (14-bit), jog wheels (nudge while playing, scrub while paused) and hot-cue pads, with
+  LED feedback.
+- **Hercules DJControl Mix Ultra:** connect it to the computer with its **USB** cable. Browsers
+  cannot use its Bluetooth mode directly.
+- Any control can be re-assigned with **MIDI Learn** (click an action, move the control). Learned
+  controls are stored in the browser; **Reset All Mappings** restores the defaults.
+- If the pitch fader runs the wrong way round, tick **Reverse pitch fader direction**.
+
+## Deploying (Railway and similar)
+
+No configuration is needed: `npm ci` and `npm start`. The health endpoint is `/api/health`.
+
+YouTube limits what cloud servers may download. If tracks fail with *"Sign in to confirm you're not a
+bot"*, YouTube is refusing the server's IP address — this is not a bug in the app. Open
+**Debug Panel → System → Test YouTube access** to see exactly what the server gets. Options:
+
+| Variable | Purpose |
+| --- | --- |
+| `YTDLP_COOKIES` | Contents of a Netscape-format `cookies.txt` exported from a signed-in browser (or `YTDLP_COOKIES_B64` for the same, base64-encoded) |
+| `YTDLP_PROXY` | Proxy URL for yt-dlp, e.g. a residential proxy |
+| `YTDLP_EXTRA_ARGS` | Extra yt-dlp arguments, e.g. `--extractor-args "youtube:player_client=tv"` |
+| `DATA_DIR` | Where downloads and analyses are cached (point it at a volume to keep them across deploys) |
+| `MAX_TRACK_MINUTES` | Longest video to download (default 20) |
+| `MAX_PLAYLIST_ITEMS` | Tracks read from a playlist (default 100) |
+| `ANALYZE_CONCURRENCY` | Tracks prepared in parallel (default 2) |
+| `MAX_CACHE_MB` | Disk budget for cached audio (default 2000) |
+| `YTDLP_PATH`, `FFMPEG_PATH` | Use specific binaries instead of the managed ones |
+
+Running the app on your own computer avoids the problem entirely, because YouTube sees your home
+connection.
+
+## Tests
+
+```bash
+npm test                 # analyzer accuracy, mix planner, YouTube error handling, server API
+node test/e2e/run.js     # browser tests (needs Playwright + Chromium installed separately)
+node scripts/analyze-file.js song.mp3   # run the analyzer on a local file
+```
+
+The tests use a stand-in for yt-dlp (`test/fixtures/fake-yt-dlp.js`), so they need no network. The
+browser tests cover the full demo mix (including beat alignment measured from the audio output), the
+playlist → analyze → mix flow, manual deck controls, a simulated MIDI controller, the muted-video
+sync and the phone layout.
+
+## Notes
+
+- Use this with content you have the right to download and play. Downloading from YouTube may be
+  against its terms of service.
+- Tempo is reported between 70 and 180 BPM; slower or faster music is read in double or half time.
+- Key detection is an estimate and can confuse a key with its dominant or relative key.
+- Tracks with a drifting tempo (live drummers, rubato) get a beat grid that follows the music; if no
+  steady beat is found, transitions to and from that track are plain crossfades.

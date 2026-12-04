@@ -1,32 +1,147 @@
 /**
- * MIDI Controller support for YouTube DJ.
- * Uses Web MIDI API with MIDI learn + default Hercules mappings.
+ * MIDI controller support (Web MIDI API).
+ *
+ * - Listens to every connected MIDI input.
+ * - Built-in mapping for the Hercules DJControl family (Mix / Mix Ultra /
+ *   Inpulse / Starlight share one layout) and a generic fallback.
+ * - MIDI Learn for any other controller, or to override single controls.
+ *   Learned controls are stored separately from the built-in mapping, so
+ *   "Reset" always brings the defaults back.
+ *
+ * Web MIDI is available in Chrome, Edge and Opera (and Firefox with a
+ * permission add-on). Safari and iOS browsers do not implement it.
  */
+
+const MIDI_STORAGE_KEY = 'ytdj-midi-user-v2';
+const MIDI_OPTIONS_KEY = 'ytdj-midi-options-v2';
+
+const MIDI_ACTIONS = [
+  { action: 'play', label: 'Play/Pause', perDeck: true, kind: 'button' },
+  { action: 'cue', label: 'Cue (return to cue point)', perDeck: true, kind: 'button' },
+  { action: 'sync', label: 'Sync BPM', perDeck: true, kind: 'button' },
+  { action: 'volume', label: 'Volume Fader', perDeck: true, kind: 'fader' },
+  { action: 'crossfader', label: 'Crossfader', perDeck: false, kind: 'fader' },
+  { action: 'master', label: 'Master Volume', perDeck: false, kind: 'fader' },
+  { action: 'eq_high', label: 'EQ High', perDeck: true, kind: 'fader' },
+  { action: 'eq_mid', label: 'EQ Mid', perDeck: true, kind: 'fader' },
+  { action: 'eq_low', label: 'EQ Low', perDeck: true, kind: 'fader' },
+  { action: 'jog', label: 'Jog Wheel', perDeck: true, kind: 'relative' },
+  { action: 'pitch', label: 'Pitch/Tempo Fader', perDeck: true, kind: 'fader' },
+  { action: 'hotcue1', label: 'Hot Cue 1', perDeck: true, kind: 'button' },
+  { action: 'hotcue2', label: 'Hot Cue 2', perDeck: true, kind: 'button' },
+  { action: 'hotcue3', label: 'Hot Cue 3', perDeck: true, kind: 'button' },
+  { action: 'hotcue4', label: 'Hot Cue 4', perDeck: true, kind: 'button' },
+  { action: 'automix', label: 'Auto Mix Toggle', perDeck: false, kind: 'button' },
+  { action: 'transition', label: 'Trigger Transition', perDeck: false, kind: 'button' },
+];
+const MIDI_ACTION_KIND = Object.fromEntries(MIDI_ACTIONS.map((a) => [a.action, a.kind]));
+for (let n = 1; n <= 4; n++) MIDI_ACTION_KIND[`hotcue_clear${n}`] = 'button';
+
+/**
+ * Hercules DJControl layout (0-based MIDI channels):
+ *   ch 0  mixer section      CC 0 crossfader, CC 3 master volume
+ *   ch 1  deck A             notes 5/6/7 sync/cue/play, CC 0 volume, CC 2/3/4 EQ low/mid/high,
+ *                            CC 8 (+40 LSB) pitch fader, CC 9/10 jog wheel (relative, 1 = cw, 127 = ccw)
+ *   ch 2  deck B             same as deck A
+ *   ch 6  deck A pads        notes 0-3 hot cues, 8-11 shift+pad (clear)
+ *   ch 7  deck B pads        same
+ */
+function herculesMapping() {
+  const m = {};
+  m['0:cc:0'] = { action: 'crossfader' };
+  m['0:cc:3'] = { action: 'master' };
+  for (const [ch, deck] of [[1, 'a'], [2, 'b']]) {
+    m[`${ch}:note:7`] = { action: 'play', deck };
+    m[`${ch}:note:6`] = { action: 'cue', deck };
+    m[`${ch}:note:5`] = { action: 'sync', deck };
+    m[`${ch}:cc:0`] = { action: 'volume', deck };
+    m[`${ch}:cc:2`] = { action: 'eq_low', deck };
+    m[`${ch}:cc:3`] = { action: 'eq_mid', deck };
+    m[`${ch}:cc:4`] = { action: 'eq_high', deck };
+    m[`${ch}:cc:8`] = { action: 'pitch', deck, hires: true };
+    m[`${ch}:cc:9`] = { action: 'jog', deck };
+    m[`${ch}:cc:10`] = { action: 'jog', deck };
+  }
+  for (const [ch, deck] of [[6, 'a'], [7, 'b']]) {
+    for (let n = 0; n < 4; n++) {
+      m[`${ch}:note:${n}`] = { action: `hotcue${n + 1}`, deck };
+      m[`${ch}:note:${n + 8}`] = { action: `hotcue_clear${n + 1}`, deck };
+    }
+  }
+  return m;
+}
+
+/** Older single-channel Hercules layout (DJControl Compact). */
+function herculesCompactMapping() {
+  const m = {};
+  m['0:cc:54'] = { action: 'crossfader' };
+  m['0:note:33'] = { action: 'play', deck: 'a' };
+  m['0:note:34'] = { action: 'cue', deck: 'a' };
+  m['0:note:35'] = { action: 'sync', deck: 'a' };
+  m['0:note:81'] = { action: 'play', deck: 'b' };
+  m['0:note:82'] = { action: 'cue', deck: 'b' };
+  m['0:note:83'] = { action: 'sync', deck: 'b' };
+  m['0:cc:48'] = { action: 'jog', deck: 'a' };
+  m['0:cc:49'] = { action: 'jog', deck: 'b' };
+  m['0:cc:55'] = { action: 'pitch', deck: 'a' };
+  m['0:cc:56'] = { action: 'pitch', deck: 'b' };
+  m['0:cc:59'] = { action: 'eq_mid', deck: 'a' };
+  m['0:cc:60'] = { action: 'eq_low', deck: 'a' };
+  m['0:cc:63'] = { action: 'eq_mid', deck: 'b' };
+  m['0:cc:64'] = { action: 'eq_low', deck: 'b' };
+  for (let n = 0; n < 4; n++) {
+    m[`0:note:${1 + n}`] = { action: `hotcue${n + 1}`, deck: 'a' };
+    m[`0:note:${49 + n}`] = { action: `hotcue${n + 1}`, deck: 'b' };
+  }
+  return m;
+}
+
+/** Guess for unknown two-deck controllers; use MIDI Learn to adjust. */
+function genericMapping() {
+  const m = {};
+  m['0:cc:1'] = { action: 'crossfader' };
+  for (const [ch, deck] of [[0, 'a'], [1, 'b']]) {
+    m[`${ch}:note:36`] = { action: 'play', deck };
+    m[`${ch}:note:37`] = { action: 'cue', deck };
+    m[`${ch}:cc:7`] = { action: 'volume', deck };
+    m[`${ch}:cc:16`] = { action: 'eq_high', deck };
+    m[`${ch}:cc:17`] = { action: 'eq_mid', deck };
+    m[`${ch}:cc:18`] = { action: 'eq_low', deck };
+  }
+  return m;
+}
 
 class MIDIController {
   constructor(djEngine) {
     this.engine = djEngine;
     this.midiAccess = null;
-    this.activeInput = null;
-    this.activeOutput = null;
-    this.connected = false;
-    this.deviceName = '';
-
-    // MIDI learn state
+    this.state = 'idle'; // idle | unsupported | insecure | denied | ready
+    this.profileName = null;
     this.learning = false;
-    this.learnTarget = null; // e.g. { action: 'crossfader' }
-    this.onLearnComplete = null;
+    this.learnTarget = null;
 
-    // Callbacks
-    this.onConnect = null;
-    this.onDisconnect = null;
-    this.onMIDIMessage = null; // for debug display
+    this.onDevicesChanged = null;
+    this.onMIDIMessage = null;
+    this.onLearnComplete = null;
     this.onLog = null;
 
-    // Mapping: key = "channel:type:number" -> { action, deck?, invert? }
-    // type: 'cc' or 'note'
-    this.mapping = {};
-    this.loadMapping();
+    this._defaults = {};
+    this._user = {};
+    this._options = { invertPitch: false };
+    this._msb = {};       // "ch:cc" -> last MSB value (for 14-bit controls)
+    this._lsb = {};       // "ch:cc" -> last LSB value
+    this._pendingLearn = null;
+    this._ledState = {};
+    this._ledTimer = null;
+    this._loadUser();
+  }
+
+  static getActions() {
+    return MIDI_ACTIONS.map((a) => ({ action: a.action, label: a.label, perDeck: a.perDeck }));
+  }
+
+  static isSupported() {
+    return typeof navigator !== 'undefined' && typeof navigator.requestMIDIAccess === 'function';
   }
 
   log(msg) {
@@ -37,477 +152,337 @@ class MIDIController {
   // ---- Connection ----
 
   async init() {
-    if (!navigator.requestMIDIAccess) {
-      this.log('Web MIDI API not available in this browser');
+    if (!MIDIController.isSupported()) {
+      this.state = window.isSecureContext === false ? 'insecure' : 'unsupported';
+      this.log(this.state === 'insecure' ? 'Web MIDI needs https' : 'Web MIDI is not available in this browser');
       return false;
     }
-
     try {
       this.midiAccess = await navigator.requestMIDIAccess({ sysex: false });
-      this.log('Web MIDI API initialized');
-
-      // Listen for device connections
-      this.midiAccess.onstatechange = (e) => this._onStateChange(e);
-
-      // Check for already-connected devices
-      this._scanDevices();
-      return true;
     } catch (err) {
-      this.log(`MIDI access denied: ${err.message}`);
+      this.state = 'denied';
+      this.log(`MIDI access was not granted: ${err && err.message ? err.message : err}`);
       return false;
     }
+    this.state = 'ready';
+    this.midiAccess.onstatechange = (e) => {
+      const port = e.port;
+      if (port) this.log(`${port.type} ${port.state}: ${port.name}`);
+      this._attachInputs();
+    };
+    this._attachInputs();
+    if (!this._ledTimer) this._ledTimer = setInterval(() => this._updateLeds(), 200);
+    return true;
   }
 
-  _scanDevices() {
-    const inputs = Array.from(this.midiAccess.inputs.values());
-    const outputs = Array.from(this.midiAccess.outputs.values());
+  _inputs() {
+    return this.midiAccess ? Array.from(this.midiAccess.inputs.values()).filter((p) => p.state !== 'disconnected') : [];
+  }
 
-    this.log(`Found ${inputs.length} MIDI inputs, ${outputs.length} outputs`);
+  _outputs() {
+    return this.midiAccess ? Array.from(this.midiAccess.outputs.values()).filter((p) => p.state !== 'disconnected') : [];
+  }
 
+  getDeviceNames() {
+    return [...new Set(this._inputs().map((p) => p.name || 'MIDI device'))];
+  }
+
+  _attachInputs() {
+    const inputs = this._inputs();
     for (const input of inputs) {
-      this.log(`  Input: ${input.name} (${input.manufacturer})`);
+      input.onmidimessage = (e) => this.handleMessage(e.data, input);
     }
-
-    // Auto-connect to first available input
-    if (inputs.length > 0 && !this.activeInput) {
-      this.connectDevice(inputs[0], outputs[0] || null);
-    }
-  }
-
-  connectDevice(input, output) {
-    if (this.activeInput) {
-      this.activeInput.onmidimessage = null;
-    }
-
-    this.activeInput = input;
-    this.activeOutput = output;
-    this.deviceName = input.name || 'Unknown MIDI Device';
-    this.connected = true;
-
-    input.onmidimessage = (e) => this._onMessage(e);
-
-    this.log(`Connected to: ${this.deviceName}`);
-
-    // Apply device-specific default mapping if no saved mapping exists
-    if (Object.keys(this.mapping).length === 0) {
-      this._applyDefaultMapping();
-    }
-
-    // Hercules handshake: request all current knob/slider positions
-    if (output && this.deviceName.toLowerCase().includes('hercules')) {
-      try {
-        output.send([0xB0, 0x7F, 0x7F]);
-        this.log('Sent Hercules handshake (request knob positions)');
-      } catch {}
-    }
-
-    if (this.onConnect) this.onConnect(this.deviceName);
-  }
-
-  disconnect() {
-    if (this.activeInput) {
-      this.activeInput.onmidimessage = null;
-    }
-    this.activeInput = null;
-    this.activeOutput = null;
-    this.connected = false;
-    this.deviceName = '';
-    if (this.onDisconnect) this.onDisconnect();
-  }
-
-  _onStateChange(event) {
-    const port = event.port;
-    this.log(`MIDI port ${port.state}: ${port.name} (${port.type})`);
-
-    if (port.type === 'input') {
-      if (port.state === 'connected' && !this.activeInput) {
-        const outputs = Array.from(this.midiAccess.outputs.values());
-        const matchingOutput = outputs.find(o => o.name === port.name) || outputs[0];
-        this.connectDevice(port, matchingOutput || null);
-      } else if (port.state === 'disconnected' && this.activeInput === port) {
-        this.disconnect();
-      }
-    }
-  }
-
-  // ---- MIDI Message Handling ----
-
-  _onMessage(event) {
-    const [status, data1, data2] = event.data;
-    const channel = status & 0x0F;
-    const type = status & 0xF0;
-
-    // Debug callback
-    if (this.onMIDIMessage) {
-      this.onMIDIMessage({ status, channel, type, data1, data2 });
-    }
-
-    // MIDI Learn mode
-    if (this.learning && this.learnTarget) {
-      const msgType = (type === 0xB0) ? 'cc' : 'note';
-      // Only learn from note-on or CC with non-zero value
-      if ((type === 0x90 && data2 > 0) || type === 0xB0) {
-        const key = `${channel}:${msgType}:${data1}`;
-        this.mapping[key] = { ...this.learnTarget };
-        this.log(`Learned: ${key} -> ${this.learnTarget.action}`);
-        this.saveMapping();
-        this.learning = false;
-        if (this.onLearnComplete) this.onLearnComplete(key, this.learnTarget);
-        this.learnTarget = null;
-      }
-      return;
-    }
-
-    // Route message to mapped action
-    let msgType, key;
-
-    if (type === 0xB0) {
-      // Control Change
-      msgType = 'cc';
-      key = `${channel}:cc:${data1}`;
-    } else if (type === 0x90) {
-      // Note On
-      msgType = 'note';
-      key = `${channel}:note:${data1}`;
-    } else if (type === 0x80) {
-      // Note Off — treat as note with value 0
-      msgType = 'note';
-      key = `${channel}:note:${data1}`;
-      // Override data2 to 0 for note off
-      this._executeAction(key, 0, msgType);
-      return;
+    const names = inputs.map((p) => `${p.manufacturer || ''} ${p.name || ''}`.toLowerCase());
+    const before = this.profileName;
+    if (names.some((n) => /compact/.test(n) && /hercules|djcontrol/.test(n))) {
+      this.profileName = 'Hercules DJControl Compact';
+      this._defaults = herculesCompactMapping();
+    } else if (names.some((n) => /hercules|djcontrol|dj control/.test(n))) {
+      this.profileName = 'Hercules DJControl';
+      this._defaults = herculesMapping();
+    } else if (inputs.length) {
+      this.profileName = null;
+      this._defaults = genericMapping();
     } else {
-      return; // Ignore other message types
+      this.profileName = null;
+      this._defaults = {};
     }
-
-    this._executeAction(key, data2, msgType);
+    if (inputs.length && this.profileName && this.profileName !== before) {
+      this.log(`Connected: ${this.getDeviceNames().join(', ')} — using the ${this.profileName} mapping`);
+      // Ask the controller to report where its knobs and faders currently are.
+      this._sendToController([0xb0, 0x7f, 0x7f]);
+      this._ledState = {};
+    }
+    if (this.onDevicesChanged) this.onDevicesChanged(this.getDeviceNames());
   }
 
-  _executeAction(key, value, msgType) {
-    const action = this.mapping[key];
-    if (!action) return;
-
-    const deck = action.deck || 'a';
-    const normalizedValue = value / 127; // 0.0 - 1.0
-
-    switch (action.action) {
-      // ---- Transport ----
-      case 'play':
-        if (value > 0) {
-          const ad = this.engine.audioDecks[deck];
-          if (ad && ad.isPlaying()) {
-            this.engine.pauseDeck(deck);
-          } else {
-            this.engine.playDeck(deck);
-          }
-        }
-        break;
-
-      case 'cue':
-        if (value > 0) {
-          // Cue: go to start
-          const audioDeck = this.engine.audioDecks[deck];
-          if (audioDeck) {
-            this.engine.pauseDeck(deck);
-            audioDeck.seekTo(0);
-          }
-        }
-        break;
-
-      case 'sync':
-        if (value > 0 && this.engine.audioDecks.a && this.engine.audioDecks.b) {
-          // Sync this deck's rate to the other deck's BPM
-          const otherDeck = deck === 'a' ? 'b' : 'a';
-          const thisBpm = this.engine.trackData?.[this.engine.currentTracks?.[deck]]?.bpm;
-          const otherBpm = this.engine.trackData?.[this.engine.currentTracks?.[otherDeck]]?.bpm;
-          if (thisBpm && otherBpm) {
-            const rate = otherBpm / thisBpm;
-            this.engine.audioDecks[deck].setPlaybackRate(rate);
-            this.engine.playbackRate[deck] = rate;
-            this.log(`Sync ${deck}: rate=${rate.toFixed(4)} (${thisBpm}->${otherBpm} BPM)`);
-          }
-        }
-        break;
-
-      // ---- Volume / Mix ----
-      case 'volume':
-        this.engine.setDeckVolume(deck, Math.round(normalizedValue * 100));
-        break;
-
-      case 'crossfader':
-        this.engine.setCrossfade(Math.round(normalizedValue * 100));
-        break;
-
-      // ---- EQ ----
-      case 'eq_low':
-        if (this.engine.audioDecks[deck]?.setEQ) {
-          this.engine.audioDecks[deck].setEQ('low', normalizedValue * 2); // 0-2 range (1 = center)
-        }
-        break;
-
-      case 'eq_mid':
-        if (this.engine.audioDecks[deck]?.setEQ) {
-          this.engine.audioDecks[deck].setEQ('mid', normalizedValue * 2);
-        }
-        break;
-
-      case 'eq_high':
-        if (this.engine.audioDecks[deck]?.setEQ) {
-          this.engine.audioDecks[deck].setEQ('high', normalizedValue * 2);
-        }
-        break;
-
-      // ---- Jog wheel ----
-      case 'jog': {
-        const audioDeck = this.engine.audioDecks[deck];
-        if (audioDeck && audioDeck.isPlaying()) {
-          // Jog value: 0-63 = backward, 64 = center, 65-127 = forward
-          const offset = (value - 64) * 0.05; // ~50ms per step
-          const currentTime = audioDeck.getCurrentTime();
-          audioDeck.seekTo(Math.max(0, currentTime + offset));
-        }
-        break;
-      }
-
-      // ---- Pitch/tempo ----
-      case 'pitch': {
-        // Pitch fader: 0 = -8%, 64 = 0%, 127 = +8%
-        const pitchRange = 0.08;
-        const pitchOffset = (normalizedValue - 0.5) * 2 * pitchRange;
-        const rate = 1.0 + pitchOffset;
-        this.engine.audioDecks[deck]?.setPlaybackRate(rate);
-        if (this.engine.playbackRate) this.engine.playbackRate[deck] = rate;
-        break;
-      }
-
-      // ---- Auto-mix / Transition ----
-      case 'automix':
-        if (value > 0) {
-          if (this.engine.autoMixing) {
-            this.engine.stopAutoMix();
-          } else {
-            this.engine.startAutoMix();
-          }
-        }
-        break;
-
-      case 'transition':
-        if (value > 0) {
-          this.engine.triggerTransition();
-        }
-        break;
-
-      // ---- Hotcues ----
-      case 'hotcue1':
-      case 'hotcue2':
-      case 'hotcue3':
-      case 'hotcue4': {
-        if (value > 0) {
-          const num = parseInt(action.action.slice(-1));
-          this._handleHotcue(deck, num);
-        }
-        break;
-      }
-
-      default:
-        break;
+  /** Send a message to the DJ controller only (never to unrelated MIDI gear). */
+  _sendToController(bytes) {
+    if (!this.profileName) return;
+    for (const out of this._outputs()) {
+      if (!/hercules|djcontrol|dj control/i.test(`${out.manufacturer || ''} ${out.name || ''}`)) continue;
+      try { out.send(bytes); } catch { /* port busy or closed */ }
     }
   }
 
-  _handleHotcue(deck, num) {
-    // Simple hotcue system: store/recall positions
-    if (!this._hotcues) this._hotcues = {};
-    const key = `${deck}_${num}`;
-    const audioDeck = this.engine.audioDecks[deck];
-    if (!audioDeck) return;
+  // ---- Mapping ----
 
-    if (this._hotcues[key] !== undefined) {
-      // Recall
-      audioDeck.seekTo(this._hotcues[key]);
-      this.log(`Hotcue ${num} recall: ${this._hotcues[key].toFixed(1)}s`);
-    } else {
-      // Store
-      this._hotcues[key] = audioDeck.getCurrentTime();
-      this.log(`Hotcue ${num} set: ${this._hotcues[key].toFixed(1)}s`);
-    }
+  /** Effective mapping: built-in defaults overlaid with learned controls. */
+  getMapping() {
+    const merged = {};
+    for (const [k, v] of Object.entries(this._defaults)) merged[k] = { ...v };
+    for (const [k, v] of Object.entries(this._user)) merged[k] = { ...v, learned: true };
+    return merged;
   }
 
-  // ---- MIDI Learn ----
+  _lookup(key) {
+    return this._user[key] || this._defaults[key] || null;
+  }
+
+  _loadUser() {
+    try {
+      localStorage.removeItem('ytdj-midi-mapping'); // old format with baked-in defaults
+      const saved = JSON.parse(localStorage.getItem(MIDI_STORAGE_KEY) || '{}');
+      if (saved && typeof saved === 'object') this._user = saved;
+      const opts = JSON.parse(localStorage.getItem(MIDI_OPTIONS_KEY) || '{}');
+      if (opts && typeof opts === 'object') this._options = { ...this._options, ...opts };
+    } catch { /* storage unavailable */ }
+  }
+
+  _saveUser() {
+    try {
+      localStorage.setItem(MIDI_STORAGE_KEY, JSON.stringify(this._user));
+      localStorage.setItem(MIDI_OPTIONS_KEY, JSON.stringify(this._options));
+    } catch { /* storage unavailable */ }
+  }
+
+  /** Forget learned controls; built-in defaults remain. */
+  clearMapping() {
+    this._user = {};
+    this._saveUser();
+    this.log('Learned mappings cleared');
+  }
+
+  setOption(name, value) {
+    this._options[name] = value;
+    this._saveUser();
+  }
+
+  getOption(name) {
+    return this._options[name];
+  }
+
+  // ---- Learn ----
 
   startLearn(target) {
     this.learning = true;
     this.learnTarget = target;
-    this.log(`MIDI Learn: move a control for "${target.action}" (deck ${target.deck || 'global'})`);
+    this._pendingLearn = null;
   }
 
   cancelLearn() {
     this.learning = false;
     this.learnTarget = null;
+    if (this._pendingLearn) clearTimeout(this._pendingLearn.timer);
+    this._pendingLearn = null;
   }
 
-  // ---- Mapping Persistence ----
-
-  saveMapping() {
-    try {
-      localStorage.setItem('ytdj-midi-mapping', JSON.stringify(this.mapping));
-    } catch {}
+  _commitLearn(key, extra) {
+    const target = { ...this.learnTarget, ...(extra || {}) };
+    this._user[key] = target;
+    this._saveUser();
+    this.learning = false;
+    this.learnTarget = null;
+    this._pendingLearn = null;
+    this.log(`Learned ${key} → ${target.action}${target.deck ? ` (${target.deck})` : ''}`);
+    if (this.onLearnComplete) this.onLearnComplete(key, target);
   }
 
-  loadMapping() {
-    try {
-      const saved = localStorage.getItem('ytdj-midi-mapping');
-      if (saved) {
-        this.mapping = JSON.parse(saved);
-        this.log(`Loaded saved mapping (${Object.keys(this.mapping).length} controls)`);
-      }
-    } catch {}
+  _learnFrom(type, channel, data1, data2) {
+    const kind = MIDI_ACTION_KIND[this.learnTarget.action] || 'button';
+    if (type === 0x90 && data2 > 0) {
+      // Faders, knobs and jog wheels are never notes (a jog's touch sensor is — skip it).
+      if (kind !== 'button') return;
+      this._commitLearn(`${channel}:note:${data1}`);
+      return;
+    }
+    if (type !== 0xb0) return;
+    if (kind === 'button' && data2 === 0) return;
+    const pending = this._pendingLearn;
+    if (data1 >= 32 && data1 < 64 && kind === 'fader') {
+      // Possibly the fine (LSB) half of a 14-bit fader: wait briefly for its coarse half.
+      if (pending) clearTimeout(pending.timer);
+      this._pendingLearn = {
+        channel,
+        cc: data1,
+        timer: setTimeout(() => { if (this.learning) this._commitLearn(`${channel}:cc:${data1}`); }, 120),
+      };
+      return;
+    }
+    if (pending && pending.channel === channel && pending.cc === data1 + 32) {
+      clearTimeout(pending.timer);
+      this._commitLearn(`${channel}:cc:${data1}`, { hires: true });
+      return;
+    }
+    if (pending) clearTimeout(pending.timer);
+    this._commitLearn(`${channel}:cc:${data1}`);
   }
 
-  clearMapping() {
-    this.mapping = {};
-    localStorage.removeItem('ytdj-midi-mapping');
-    this.log('Mapping cleared');
-  }
+  // ---- Incoming messages ----
 
-  // ---- Default Mappings ----
+  /**
+   * @param {Uint8Array|number[]} data raw MIDI bytes
+   */
+  handleMessage(data) {
+    if (!data || data.length < 2) return;
+    const status = data[0];
+    if (status >= 0xf0) return; // clock, sysex, active sensing…
+    const type = status & 0xf0;
+    const channel = status & 0x0f;
+    const data1 = data[1];
+    const data2 = data.length > 2 ? data[2] : 0;
+    if (type !== 0x90 && type !== 0x80 && type !== 0xb0) return;
 
-  _applyDefaultMapping() {
-    const name = this.deviceName.toLowerCase();
-
-    if (name.includes('hercules') || name.includes('djcontrol')) {
-      this._applyHerculesMapping();
-    } else {
-      this._applyGenericMapping();
+    if (this.learning && this.learnTarget) {
+      if (this.onMIDIMessage) this.onMIDIMessage({ status, channel, type, data1, data2, action: 'learning…' });
+      this._learnFrom(type, channel, data1, data2);
+      return;
     }
 
-    this.saveMapping();
-    this.log(`Applied default mapping for ${this.deviceName} (${Object.keys(this.mapping).length} controls)`);
+    let entry = null;
+    let value = data2 / 127;
+    let raw = data2;
+    let pressed = false;
+
+    if (type === 0xb0) {
+      const key = `${channel}:cc:${data1}`;
+      entry = this._lookup(key);
+      if (entry && entry.hires) {
+        this._msb[key] = data2;
+        const lsb = this._lsb[key];
+        if (lsb !== undefined) value = (data2 * 128 + lsb) / 16383;
+      } else if (!entry && data1 >= 32 && data1 < 64) {
+        // Fine half of a 14-bit control whose coarse half is mapped.
+        const msbKey = `${channel}:cc:${data1 - 32}`;
+        const msbEntry = this._lookup(msbKey);
+        if (msbEntry && msbEntry.hires) {
+          this._lsb[msbKey] = data2;
+          if (this._msb[msbKey] === undefined) return;
+          entry = msbEntry;
+          value = (this._msb[msbKey] * 128 + data2) / 16383;
+          raw = this._msb[msbKey];
+        }
+      }
+      pressed = data2 > 0;
+    } else {
+      entry = this._lookup(`${channel}:note:${data1}`);
+      pressed = type === 0x90 && data2 > 0;
+      value = pressed ? 1 : 0;
+    }
+
+    if (this.onMIDIMessage) {
+      this.onMIDIMessage({ status, channel, type, data1, data2, action: entry ? `${entry.action}${entry.deck ? ` ${entry.deck.toUpperCase()}` : ''}` : null });
+    }
+    if (entry) this._execute(entry, { value, raw, pressed, isNote: type !== 0xb0 });
   }
 
-  /**
-   * Default mapping for Hercules DJControl Mix Ultra.
-   * From Mixxx source code analysis:
-   * - Channel 0 (0xB0/0x90): Master controls
-   * - Channel 1 (0xB1/0x91): Deck A faders/knobs/buttons
-   * - Channel 2 (0xB2/0x92): Deck B faders/knobs/buttons
-   * - Channel 6 (0x96): Deck A performance pads
-   * - Channel 7 (0x97): Deck B performance pads
-   * - Shift moves to channels 4/5 (Deck A/B)
-   * - Jog wheel: CC 9 = pitch bend, CC 10 = scratch (relative, 64 = center)
-   * - Pitch fader: 14-bit via CC 8 (MSB) + CC 40 (LSB)
-   */
-  _applyHerculesMapping() {
-    // ---- Master controls (channel 0) ----
-    this.mapping['0:cc:0']   = { action: 'crossfader' };              // Crossfader
-    this.mapping['0:cc:3']   = { action: 'volume', deck: 'a' };      // Master volume (map to deck A vol)
-
-    // ---- Deck A buttons (channel 1, note on) ----
-    this.mapping['1:note:7']  = { action: 'play', deck: 'a' };       // Play
-    this.mapping['1:note:6']  = { action: 'cue', deck: 'a' };        // Cue
-    this.mapping['1:note:5']  = { action: 'sync', deck: 'a' };       // Sync
-
-    // ---- Deck A faders/knobs (channel 1, CC) ----
-    this.mapping['1:cc:0']    = { action: 'volume', deck: 'a' };     // Volume fader
-    this.mapping['1:cc:2']    = { action: 'eq_low', deck: 'a' };     // EQ Low
-    this.mapping['1:cc:3']    = { action: 'eq_mid', deck: 'a' };     // EQ Mid
-    this.mapping['1:cc:4']    = { action: 'eq_high', deck: 'a' };    // EQ High / Gain
-    this.mapping['1:cc:8']    = { action: 'pitch', deck: 'a' };      // Pitch fader (MSB)
-    this.mapping['1:cc:9']    = { action: 'jog', deck: 'a' };        // Jog wheel (pitch bend mode)
-    this.mapping['1:cc:10']   = { action: 'jog', deck: 'a' };        // Jog wheel (scratch mode)
-
-    // ---- Deck B buttons (channel 2, note on) ----
-    this.mapping['2:note:7']  = { action: 'play', deck: 'b' };       // Play
-    this.mapping['2:note:6']  = { action: 'cue', deck: 'b' };        // Cue
-    this.mapping['2:note:5']  = { action: 'sync', deck: 'b' };       // Sync
-
-    // ---- Deck B faders/knobs (channel 2, CC) ----
-    this.mapping['2:cc:0']    = { action: 'volume', deck: 'b' };     // Volume fader
-    this.mapping['2:cc:2']    = { action: 'eq_low', deck: 'b' };     // EQ Low
-    this.mapping['2:cc:3']    = { action: 'eq_mid', deck: 'b' };     // EQ Mid
-    this.mapping['2:cc:4']    = { action: 'eq_high', deck: 'b' };    // EQ High / Gain
-    this.mapping['2:cc:8']    = { action: 'pitch', deck: 'b' };      // Pitch fader (MSB)
-    this.mapping['2:cc:9']    = { action: 'jog', deck: 'b' };        // Jog wheel (pitch bend mode)
-    this.mapping['2:cc:10']   = { action: 'jog', deck: 'b' };        // Jog wheel (scratch mode)
-
-    // ---- Performance pads - Deck A (channel 6) ----
-    this.mapping['6:note:0']  = { action: 'hotcue1', deck: 'a' };    // Hot Cue 1
-    this.mapping['6:note:1']  = { action: 'hotcue2', deck: 'a' };    // Hot Cue 2
-    this.mapping['6:note:2']  = { action: 'hotcue3', deck: 'a' };    // Hot Cue 3
-    this.mapping['6:note:3']  = { action: 'hotcue4', deck: 'a' };    // Hot Cue 4
-
-    // ---- Performance pads - Deck B (channel 7) ----
-    this.mapping['7:note:0']  = { action: 'hotcue1', deck: 'b' };    // Hot Cue 1
-    this.mapping['7:note:1']  = { action: 'hotcue2', deck: 'b' };    // Hot Cue 2
-    this.mapping['7:note:2']  = { action: 'hotcue3', deck: 'b' };    // Hot Cue 3
-    this.mapping['7:note:3']  = { action: 'hotcue4', deck: 'b' };    // Hot Cue 4
-
-    // ---- Also map DJControl Compact layout (channel 0 for everything) ----
-    // This ensures compatibility with older Hercules controllers
-    this.mapping['0:note:33'] = { action: 'play', deck: 'a' };       // 0x21
-    this.mapping['0:note:34'] = { action: 'cue', deck: 'a' };        // 0x22
-    this.mapping['0:note:35'] = { action: 'sync', deck: 'a' };       // 0x23
-    this.mapping['0:note:81'] = { action: 'play', deck: 'b' };       // 0x51
-    this.mapping['0:note:82'] = { action: 'cue', deck: 'b' };        // 0x52
-    this.mapping['0:note:83'] = { action: 'sync', deck: 'b' };       // 0x53
-    this.mapping['0:cc:54']   = { action: 'crossfader' };             // 0x36
-    this.mapping['0:cc:48']   = { action: 'jog', deck: 'a' };        // 0x30
-    this.mapping['0:cc:49']   = { action: 'jog', deck: 'b' };        // 0x31
+  /** Relative encoders: two's complement (1 = +1, 127 = -1) or offset (65 = +1, 63 = -1). */
+  static decodeRelative(v) {
+    if (v === 0 || v === 64) return 0;
+    if (v >= 56 && v <= 72) return v - 64;
+    return v < 64 ? v : v - 128;
   }
 
-  /**
-   * Generic mapping for unknown controllers.
-   * Assumes standard 2-channel DJ layout.
-   */
-  _applyGenericMapping() {
-    // Channel 0 common
-    this.mapping['0:cc:1']   = { action: 'crossfader' };
+  _execute(entry, { value, raw, pressed }) {
+    const eng = this.engine;
+    const deck = entry.deck || 'a';
+    const v = entry.invert ? 1 - value : value;
+    const kind = MIDI_ACTION_KIND[entry.action];
+    if (kind === 'button' && !pressed) return;
 
-    // Deck A on channel 0
-    this.mapping['0:note:36'] = { action: 'play', deck: 'a' };
-    this.mapping['0:note:37'] = { action: 'cue', deck: 'a' };
-    this.mapping['0:cc:7']    = { action: 'volume', deck: 'a' };
-    this.mapping['0:cc:16']   = { action: 'eq_high', deck: 'a' };
-    this.mapping['0:cc:17']   = { action: 'eq_mid', deck: 'a' };
-    this.mapping['0:cc:18']   = { action: 'eq_low', deck: 'a' };
-
-    // Deck B on channel 1
-    this.mapping['1:note:36'] = { action: 'play', deck: 'b' };
-    this.mapping['1:note:37'] = { action: 'cue', deck: 'b' };
-    this.mapping['1:cc:7']    = { action: 'volume', deck: 'b' };
-    this.mapping['1:cc:16']   = { action: 'eq_high', deck: 'b' };
-    this.mapping['1:cc:17']   = { action: 'eq_mid', deck: 'b' };
-    this.mapping['1:cc:18']   = { action: 'eq_low', deck: 'b' };
+    switch (entry.action) {
+      case 'play':
+        eng.unlockAudio();
+        eng.togglePlay(deck);
+        break;
+      case 'cue':
+        eng.cueDeck(deck);
+        break;
+      case 'sync':
+        eng.syncDeck(deck);
+        break;
+      case 'volume':
+        eng.setDeckVolume(deck, v * 100);
+        break;
+      case 'crossfader':
+        eng.setCrossfade(v * 100);
+        break;
+      case 'master':
+        eng.setMasterVolume(v * 100);
+        break;
+      case 'eq_low':
+        eng.setEQ(deck, 'low', v * 2);
+        break;
+      case 'eq_mid':
+        eng.setEQ(deck, 'mid', v * 2);
+        break;
+      case 'eq_high':
+        eng.setEQ(deck, 'high', v * 2);
+        break;
+      case 'jog':
+        eng.jog(deck, MIDIController.decodeRelative(raw));
+        break;
+      case 'pitch': {
+        // Fader centre = original tempo, ends = ±8%.
+        let offset = (v - 0.5) * 2;
+        if (Math.abs(offset) < 0.015) offset = 0; // centre detent
+        if (this._options.invertPitch) offset = -offset;
+        eng.setDeckTempo(deck, 1 + offset * 0.08);
+        break;
+      }
+      case 'hotcue1':
+      case 'hotcue2':
+      case 'hotcue3':
+      case 'hotcue4':
+        eng.hotcue(deck, parseInt(entry.action.slice(-1), 10));
+        break;
+      case 'hotcue_clear1':
+      case 'hotcue_clear2':
+      case 'hotcue_clear3':
+      case 'hotcue_clear4':
+        eng.clearHotcue(deck, parseInt(entry.action.slice(-1), 10));
+        break;
+      case 'automix':
+        eng.unlockAudio();
+        if (eng.autoMixing) eng.stopAutoMix();
+        else eng.startAutoMix();
+        break;
+      case 'transition':
+        eng.triggerTransition();
+        break;
+      default:
+        break;
+    }
   }
 
-  // ---- Get available actions for learn UI ----
+  // ---- LED feedback (controller buttons light up with deck state) ----
 
-  static getActions() {
-    return [
-      { action: 'play', label: 'Play/Pause', perDeck: true },
-      { action: 'cue', label: 'Cue (Return to Start)', perDeck: true },
-      { action: 'sync', label: 'Sync BPM', perDeck: true },
-      { action: 'volume', label: 'Volume Fader', perDeck: true },
-      { action: 'crossfader', label: 'Crossfader', perDeck: false },
-      { action: 'eq_high', label: 'EQ High', perDeck: true },
-      { action: 'eq_mid', label: 'EQ Mid', perDeck: true },
-      { action: 'eq_low', label: 'EQ Low', perDeck: true },
-      { action: 'jog', label: 'Jog Wheel', perDeck: true },
-      { action: 'pitch', label: 'Pitch/Tempo Fader', perDeck: true },
-      { action: 'hotcue1', label: 'Hot Cue 1', perDeck: true },
-      { action: 'hotcue2', label: 'Hot Cue 2', perDeck: true },
-      { action: 'hotcue3', label: 'Hot Cue 3', perDeck: true },
-      { action: 'hotcue4', label: 'Hot Cue 4', perDeck: true },
-      { action: 'automix', label: 'Auto Mix Toggle', perDeck: false },
-      { action: 'transition', label: 'Trigger Transition', perDeck: false },
-    ];
-  }
-
-  // ---- LED Feedback (if controller supports it) ----
-
-  sendLED(channel, note, on) {
-    if (!this.activeOutput) return;
-    try {
-      this.activeOutput.send([0x90 | channel, note, on ? 0x7F : 0x00]);
-    } catch {}
+  _updateLeds() {
+    if (!this.profileName || !this.midiAccess) return;
+    const mapping = this.getMapping();
+    for (const [key, entry] of Object.entries(mapping)) {
+      const [ch, type, num] = key.split(':');
+      if (type !== 'note') continue;
+      let on = null;
+      const deck = entry.deck || 'a';
+      if (entry.action === 'play') on = !!this.engine.audioDecks[deck]?.isPlaying();
+      else if (entry.action === 'cue') on = !!this.engine.audioDecks[deck]?.loaded && !this.engine.audioDecks[deck].isPlaying();
+      else if (/^hotcue\d$/.test(entry.action)) on = this.engine.hotcues[deck][parseInt(entry.action.slice(-1), 10)] !== undefined;
+      if (on === null || this._ledState[key] === on) continue;
+      this._ledState[key] = on;
+      this._sendToController([0x90 | Number(ch), Number(num), on ? 0x7f : 0x00]);
+    }
   }
 }
+
+window.MIDIController = MIDIController;

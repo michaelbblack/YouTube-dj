@@ -1,6 +1,6 @@
 /**
- * Debug Tools for YouTube DJ
- * Visualizes BPM analysis, beat grids, energy profiles, and transition quality.
+ * Debug tools for YouTube DJ.
+ * Visualises tempo analysis, beat grids, energy profiles and the planned transitions.
  */
 
 class DebugTools {
@@ -8,18 +8,19 @@ class DebugTools {
     this.engine = engine;
     this.mixLog = [];
     this.selectedTrack = null;
-    this.beatCanvasCtx = null;
-    this.energyCanvasCtx = null;
-    this.bpmCanvasCtx = null;
+    this.bpmCanvas = null;
+    this.beatCanvas = null;
+    this.energyCanvas = null;
+    this._beatImage = null;   // static beat grid, re-used while the playhead moves
     this._animFrame = null;
+    this._lastPlayheadX = -1;
   }
 
   init() {
-    this.bpmCanvasCtx = document.getElementById('bpm-canvas')?.getContext('2d');
-    this.beatCanvasCtx = document.getElementById('beat-canvas')?.getContext('2d');
-    this.energyCanvasCtx = document.getElementById('energy-canvas')?.getContext('2d');
-
-    // Start render loop for live beat visualization
+    this.bpmCanvas = document.getElementById('bpm-canvas');
+    this.beatCanvas = document.getElementById('beat-canvas');
+    this.energyCanvas = document.getElementById('energy-canvas');
+    window.addEventListener('resize', () => this.refresh());
     this._animate();
   }
 
@@ -27,144 +28,177 @@ class DebugTools {
     cancelAnimationFrame(this._animFrame);
   }
 
+  // ---- Log ----
+
   log(entry) {
     this.mixLog.push(entry);
-    this._renderLogEntry(entry);
-    // Keep log manageable
     if (this.mixLog.length > 1000) this.mixLog = this.mixLog.slice(-500);
+    this._renderLogEntry(entry);
   }
 
   clearLog() {
     this.mixLog = [];
     const logEl = document.getElementById('mix-log');
-    if (logEl) logEl.innerHTML = '';
+    if (logEl) logEl.textContent = '';
   }
 
   exportLog() {
-    const text = this.mixLog.map(e =>
-      `[${e.time}] [${e.type}] ${e.message}`
-    ).join('\n');
+    const text = this.mixLog.map((e) => `[${e.time}] [${e.type}] ${e.message}`).join('\n');
     const blob = new Blob([text], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `dj-mix-log-${Date.now()}.txt`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  /**
-   * Select a track to visualize its analysis data.
-   */
+  _renderLogEntry(entry) {
+    const logEl = document.getElementById('mix-log');
+    if (!logEl) return;
+    const typeClass = { info: 'log-event', event: 'log-event', warn: 'log-warn', error: 'log-error', beat: 'log-beat' }[entry.type] || 'log-event';
+    const row = document.createElement('div');
+    row.className = 'log-entry';
+    const time = document.createElement('span');
+    time.className = 'log-time';
+    time.textContent = (entry.time.split('T')[1] || '').split('.')[0];
+    const type = document.createElement('span');
+    type.className = typeClass;
+    type.textContent = ` [${entry.type}] `;
+    row.append(time, type, document.createTextNode(entry.message));
+    logEl.appendChild(row);
+    while (logEl.childElementCount > 500) logEl.removeChild(logEl.firstChild);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  // ---- Track selection ----
+
   selectTrack(videoId) {
     this.selectedTrack = videoId;
-    const track = this.engine.tracks[videoId];
-    if (!track) return;
+    this.refresh();
+  }
 
+  /** Redraw whatever is currently visible (canvases cannot be drawn while hidden). */
+  refresh() {
+    this._beatImage = null;
+    const track = this.selectedTrack ? this.engine.tracks[this.selectedTrack] : null;
+    if (!track) return;
     this.renderBPMAnalysis(track);
     this.renderBeatGrid(track);
     this.renderEnergyProfile(track);
   }
 
   /**
-   * Render BPM analysis details and strategy comparison.
+   * Size a canvas to its on-screen box and return a context scaled for the
+   * display density, or null if the canvas is not visible.
    */
-  renderBPMAnalysis(track) {
-    const ctx = this.bpmCanvasCtx;
-    const canvas = ctx?.canvas;
-    if (!ctx || !canvas) return;
-
-    // Set actual resolution
-    canvas.width = canvas.clientWidth * 2;
-    canvas.height = 200 * 2;
-    ctx.scale(2, 2);
-    const W = canvas.clientWidth;
-    const H = 200;
-
-    ctx.clearRect(0, 0, W, H);
+  _prepare(canvas, height) {
+    if (!canvas) return null;
+    const width = canvas.clientWidth;
+    if (!width) return null;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = '#0d1117';
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, width, height);
+    return { ctx, W: width, H: height, dpr };
+  }
 
-    const debug = track.debug;
-    if (!debug?.bpm_strategies) return;
+  // ---- BPM ----
 
-    // Draw strategy comparison bars
-    const strategies = Object.entries(debug.bpm_strategies);
+  renderBPMAnalysis(track) {
+    const dbg = track.debug || {};
+    const strategies = Object.entries(dbg.bpm_strategies || {}).filter(([, v]) => Number.isFinite(v));
+
+    const detailsEl = document.getElementById('bpm-details');
+    if (detailsEl) {
+      const lines = [
+        `Final BPM: ${track.bpm}`,
+        `Chosen estimate: ${dbg.chosen_strategy || '-'}`,
+        `Beat interval: ${track.beat_interval}s`,
+        `Beat grid: ${track.grid ? track.grid.mode : '-'} (${track.beat_grid?.length || 0} beats, tracker agreement ${track.grid ? Math.round(track.grid.agreement * 100) : '-'}%)`,
+        `Tracked beats: ${track.beats?.length || 0}`,
+        `Key: ${track.key?.key} ${track.key?.mode} (${track.key?.camelot}), confidence ${track.key?.confidence?.toFixed(3)}`,
+        `Genre hint: ${track.genre?.genre_hint}`,
+        '',
+        'Tempo estimates:',
+        ...strategies.map(([k, v]) => `  ${k}: ${v.toFixed(2)} BPM`),
+      ];
+      if (Array.isArray(dbg.tempo_candidates) && dbg.tempo_candidates.length) {
+        lines.push('', 'Autocorrelation peaks:', ...dbg.tempo_candidates.map((c) => `  ${c.bpm} BPM (strength ${c.acf})`));
+      }
+      detailsEl.textContent = lines.join('\n');
+    }
+
+    const p = this._prepare(this.bpmCanvas, 200);
+    if (!p || !strategies.length) return;
+    const { ctx, W, H } = p;
     const barWidth = (W - 40) / strategies.length;
-
+    const maxBpm = Math.max(200, ...strategies.map(([, v]) => v));
     ctx.font = '11px monospace';
-
     strategies.forEach(([name, bpm], i) => {
       const x = 20 + i * barWidth;
-      const normalizedBpm = bpm;
-      const barH = (normalizedBpm / 200) * (H - 50);
-
-      // Color based on whether this was the chosen strategy
-      ctx.fillStyle = name === debug.chosen_strategy ? '#e94560' : '#30363d';
-      ctx.fillRect(x + 5, H - 30 - barH, barWidth - 10, barH);
-
-      // Label
-      ctx.fillStyle = '#8b949e';
+      const barH = (bpm / maxBpm) * (H - 60);
+      const chosen = name === dbg.chosen_strategy;
+      ctx.fillStyle = chosen ? '#e94560' : '#30363d';
+      ctx.fillRect(x + 5, H - 30 - barH, Math.max(4, barWidth - 10), barH);
       ctx.textAlign = 'center';
+      ctx.fillStyle = '#8b949e';
       ctx.fillText(name, x + barWidth / 2, H - 10);
-      ctx.fillStyle = name === debug.chosen_strategy ? '#e94560' : '#58a6ff';
-      ctx.fillText(`${bpm.toFixed(1)}`, x + barWidth / 2, H - 30 - barH - 5);
+      ctx.fillStyle = chosen ? '#e94560' : '#58a6ff';
+      ctx.fillText(bpm.toFixed(2), x + barWidth / 2, H - 30 - barH - 5);
     });
-
-    // Title
     ctx.fillStyle = '#e0e0e0';
     ctx.font = 'bold 13px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(`BPM Analysis: ${track.bpm} BPM (${debug.chosen_strategy})`, 10, 20);
-
-    // Details text
-    const detailsEl = document.getElementById('bpm-details');
-    if (detailsEl) {
-      detailsEl.textContent = [
-        `Final BPM: ${track.bpm}`,
-        `Strategy: ${debug.chosen_strategy}`,
-        `Beat interval: ${track.beat_interval}s`,
-        `Detected beats: ${track.beats?.length || 0}`,
-        `Beat grid points: ${track.beat_grid?.length || 0}`,
-        `Key: ${track.key?.key} ${track.key?.mode} (${track.key?.camelot}) confidence=${track.key?.confidence?.toFixed(3)}`,
-        `Genre hint: ${track.genre?.genre_hint}`,
-        '',
-        'Strategy results:',
-        ...Object.entries(debug.bpm_strategies).map(([k, v]) => `  ${k}: ${v.toFixed(2)} BPM`)
-      ].join('\n');
-    }
+    ctx.fillText(`BPM analysis: ${track.bpm} BPM (${dbg.chosen_strategy || '-'})`, 10, 20);
   }
 
-  /**
-   * Render beat grid visualization with live playback position.
-   */
+  // ---- Beat grid ----
+
   renderBeatGrid(track) {
-    const ctx = this.beatCanvasCtx;
-    const canvas = ctx?.canvas;
-    if (!ctx || !canvas) return;
+    const p = this._prepare(this.beatCanvas, 300);
+    const beats = track.beats || [];
+    const grid = track.beat_grid || [];
+    const mixIn = track.transitions?.mix_in;
+    const mixOut = track.transitions?.mix_out;
 
-    canvas.width = canvas.clientWidth * 2;
-    canvas.height = 300 * 2;
-    ctx.scale(2, 2);
-    const W = canvas.clientWidth;
-    const H = 300;
+    const detailsEl = document.getElementById('beat-details');
+    if (detailsEl) {
+      const intervals = [];
+      for (let i = 1; i < beats.length; i++) intervals.push(beats[i] - beats[i - 1]);
+      const avg = intervals.length ? intervals.reduce((a, b) => a + b, 0) / intervals.length : 0;
+      const sd = intervals.length ? Math.sqrt(intervals.reduce((a, v) => a + (v - avg) ** 2, 0) / intervals.length) : 0;
+      detailsEl.textContent = [
+        `Beats: ${beats.length} tracked, ${grid.length} in the grid (grid starts on a downbeat)`,
+        `Average tracked interval: ${avg.toFixed(4)}s (grid: ${Number(track.beat_interval).toFixed(4)}s)`,
+        `Interval spread: ${sd.toFixed(4)}s (lower = steadier)`,
+        `Steadiness: ${avg ? (1 - Math.min(sd / avg, 1)).toFixed(3) : '-'} (1.0 = metronomic)`,
+        `Mix in: ${Number.isFinite(mixIn) ? `${mixIn.toFixed(2)}s` : '-'}   Mix out: ${Number.isFinite(mixOut) ? `${mixOut.toFixed(2)}s` : '-'}`,
+        '',
+        'First 16 tracked beat intervals:',
+        ...intervals.slice(0, 16).map((v, i) => `  beat ${i + 1}→${i + 2}: ${v.toFixed(4)}s (${(60 / v).toFixed(1)} BPM)${Math.abs(v - track.beat_interval) > 0.05 ? '  ⚠ off-grid' : ''}`),
+      ].join('\n');
+    }
 
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#0d1117';
-    ctx.fillRect(0, 0, W, H);
-
-    if (!track.beat_grid || track.beat_grid.length === 0) {
+    if (!p) return;
+    const { ctx, W, H } = p;
+    if (!grid.length) {
       ctx.fillStyle = '#8b949e';
       ctx.font = '14px monospace';
       ctx.fillText('No beat data available', 20, H / 2);
       return;
     }
-
-    const duration = track.duration;
+    const duration = track.duration || 1;
     const margin = 20;
     const plotW = W - margin * 2;
+    const xOf = (t) => margin + (t / duration) * plotW;
 
-    // Draw timeline
     ctx.strokeStyle = '#30363d';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -172,291 +206,201 @@ class DebugTools {
     ctx.lineTo(W - margin, H / 2);
     ctx.stroke();
 
-    // Time markers every 10 seconds
+    // Time ticks: aim for roughly 10 labels.
+    const step = [5, 10, 15, 30, 60, 120, 300].find((s) => duration / s <= 12) || 600;
     ctx.fillStyle = '#484f58';
     ctx.font = '10px monospace';
-    for (let t = 0; t <= duration; t += 10) {
-      const x = margin + (t / duration) * plotW;
+    ctx.textAlign = 'center';
+    for (let t = 0; t <= duration; t += step) {
+      const x = xOf(t);
       ctx.beginPath();
       ctx.moveTo(x, H / 2 - 5);
       ctx.lineTo(x, H / 2 + 5);
       ctx.stroke();
-      ctx.fillText(`${Math.floor(t / 60)}:${(t % 60).toString().padStart(2, '0')}`, x - 10, H / 2 + 18);
+      ctx.fillText(`${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`, x, H / 2 + 18);
     }
+    ctx.textAlign = 'left';
 
-    // Draw detected beats (top half)
+    ctx.font = '11px monospace';
     ctx.fillStyle = '#e94560';
-    ctx.font = '11px monospace';
-    ctx.fillText('Detected Beats', margin, 15);
-    track.beats.forEach((beat, i) => {
-      const x = margin + (beat / duration) * plotW;
-      const isDownbeat = i % 4 === 0;
-      const h = isDownbeat ? 40 : 20;
-      ctx.fillStyle = isDownbeat ? '#e94560' : '#58a6ff';
-      ctx.fillRect(x, H / 2 - h - 5, 1.5, h);
-    });
+    ctx.fillText('Tracked beats', margin, 15);
+    for (let i = 0; i < beats.length; i++) {
+      ctx.fillStyle = '#58a6ff';
+      ctx.fillRect(xOf(beats[i]), H / 2 - 28, 1, 20);
+    }
 
-    // Draw computed beat grid (bottom half)
     ctx.fillStyle = '#7ee787';
-    ctx.font = '11px monospace';
-    ctx.fillText('Computed Beat Grid', margin, H / 2 + 40);
-    track.beat_grid.forEach((beat, i) => {
-      const x = margin + (beat / duration) * plotW;
-      const isDownbeat = i % 4 === 0;
-      const h = isDownbeat ? 40 : 20;
-      ctx.fillStyle = isDownbeat ? '#7ee787' : '#3fb950';
-      ctx.fillRect(x, H / 2 + 45, 1.5, h);
-    });
+    ctx.fillText('Beat grid (tall = downbeat)', margin, H / 2 + 40);
+    for (let i = 0; i < grid.length; i++) {
+      const downbeat = i % 4 === 0;
+      ctx.fillStyle = downbeat ? '#7ee787' : '#2f6f3e';
+      ctx.fillRect(xOf(grid[i]), H / 2 + 46, downbeat ? 1.5 : 1, downbeat ? 40 : 20);
+    }
 
-    // Draw transition points
-    const mixIn = track.transitions?.mix_in;
-    const mixOut = track.transitions?.mix_out;
-    if (mixIn !== undefined) {
-      const x = margin + (mixIn / duration) * plotW;
+    const marker = (t, label) => {
+      if (!Number.isFinite(t)) return;
+      const x = xOf(t);
       ctx.strokeStyle = '#f0883e';
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(x, 0);
+      ctx.moveTo(x, 22);
       ctx.lineTo(x, H);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#f0883e';
-      ctx.fillText('MIX IN', x + 4, 30);
-    }
-    if (mixOut !== undefined) {
-      const x = margin + (mixOut / duration) * plotW;
-      ctx.strokeStyle = '#f0883e';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, H);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#f0883e';
-      ctx.fillText('MIX OUT', x + 4, 30);
-    }
+      ctx.textAlign = x > W - 70 ? 'right' : 'left';
+      ctx.fillText(label, x + (x > W - 70 ? -4 : 4), 32);
+      ctx.textAlign = 'left';
+    };
+    marker(mixIn, 'MIX IN');
+    marker(mixOut, 'MIX OUT');
 
-    // Beat details
-    const detailsEl = document.getElementById('beat-details');
-    if (detailsEl) {
-      // Calculate beat grid consistency
-      const intervals = [];
-      for (let i = 1; i < track.beats.length; i++) {
-        intervals.push(track.beats[i] - track.beats[i-1]);
-      }
-      const avgInterval = intervals.length > 0
-        ? intervals.reduce((a, b) => a + b, 0) / intervals.length : 0;
-      const stdDev = intervals.length > 0
-        ? Math.sqrt(intervals.map(x => (x - avgInterval) ** 2).reduce((a, b) => a + b) / intervals.length)
-        : 0;
-
-      detailsEl.textContent = [
-        `Beat count: ${track.beats.length} detected, ${track.beat_grid.length} grid points`,
-        `Avg beat interval: ${avgInterval.toFixed(4)}s (expected: ${track.beat_interval.toFixed(4)}s)`,
-        `Interval std dev: ${stdDev.toFixed(4)}s (lower = more consistent)`,
-        `Consistency score: ${(1 - Math.min(stdDev / avgInterval, 1)).toFixed(3)} (1.0 = perfect)`,
-        `Mix in point: ${mixIn?.toFixed(2)}s`,
-        `Mix out point: ${mixOut?.toFixed(2)}s`,
-        '',
-        'First 16 beat intervals:',
-        intervals.slice(0, 16).map((v, i) =>
-          `  Beat ${i+1}-${i+2}: ${v.toFixed(4)}s (${(60/v).toFixed(1)} BPM) ${Math.abs(v - track.beat_interval) > 0.05 ? '⚠ drift' : '✓'}`
-        ).join('\n')
-      ].join('\n');
+    // Keep a copy so the playhead can be drawn without redoing all of the above.
+    try {
+      const copy = document.createElement('canvas');
+      copy.width = this.beatCanvas.width;
+      copy.height = this.beatCanvas.height;
+      copy.getContext('2d').drawImage(this.beatCanvas, 0, 0);
+      this._beatImage = { canvas: copy, W, H, duration, margin, plotW, dpr: p.dpr, trackId: this.selectedTrack };
+    } catch {
+      this._beatImage = null;
     }
+    this._lastPlayheadX = -1;
   }
 
-  /**
-   * Render energy profile for finding transition spots.
-   */
+  // ---- Energy ----
+
   renderEnergyProfile(track) {
-    const ctx = this.energyCanvasCtx;
-    const canvas = ctx?.canvas;
-    if (!ctx || !canvas) return;
-
-    canvas.width = canvas.clientWidth * 2;
-    canvas.height = 200 * 2;
-    ctx.scale(2, 2);
-    const W = canvas.clientWidth;
-    const H = 200;
-
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#0d1117';
-    ctx.fillRect(0, 0, W, H);
-
+    const p = this._prepare(this.energyCanvas, 200);
+    if (!p) return;
+    const { ctx, W, H } = p;
     const sections = track.energy_sections;
-    if (!sections || sections.length === 0) return;
+    if (!sections || !sections.length) return;
 
-    const duration = track.duration;
+    const duration = track.duration || 1;
     const margin = 20;
     const plotW = W - margin * 2;
-    const plotH = H - 40;
+    const plotH = H - 45;
+    const colors = { peak: '#e94560', buildup: '#f0883e', drop: '#6e40c9', breakdown: '#1f6feb', mid: '#30363d' };
+    const barW = Math.max(1, plotW / sections.length - 1);
 
-    // Draw energy bars
     sections.forEach((sec, i) => {
       const x = margin + (sec.time / duration) * plotW;
-      const w = plotW / sections.length;
-      const h = sec.energy_norm * plotH;
-
-      // Color by segment type
-      const segType = track.transitions?.segments?.[i]?.type;
-      const colors = {
-        peak: '#e94560',
-        buildup: '#f0883e',
-        drop: '#6e40c9',
-        breakdown: '#1f6feb',
-        mid: '#30363d'
-      };
-      ctx.fillStyle = colors[segType] || '#30363d';
-      ctx.fillRect(x, H - 20 - h, Math.max(w - 1, 1), h);
+      const h = Math.max(1, sec.energy_norm * plotH);
+      ctx.fillStyle = colors[track.transitions?.segments?.[i]?.type] || '#30363d';
+      ctx.fillRect(x, H - 20 - h, barW, h);
     });
 
-    // Draw brightness line
+    const maxBright = Math.max(1, ...sections.map((s) => s.brightness || 0));
     ctx.strokeStyle = '#58a6ff';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    const maxBright = Math.max(...sections.map(s => s.brightness));
     sections.forEach((sec, i) => {
-      const x = margin + (sec.time / duration) * plotW;
-      const y = H - 20 - (sec.brightness / maxBright) * plotH;
+      const x = margin + (sec.time / duration) * plotW + barW / 2;
+      const y = H - 20 - ((sec.brightness || 0) / maxBright) * plotH;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     ctx.stroke();
 
-    // Labels
     ctx.fillStyle = '#e0e0e0';
     ctx.font = 'bold 11px monospace';
-    ctx.fillText('Energy Profile (bars) + Brightness (line)', margin, 15);
+    ctx.textAlign = 'left';
+    ctx.fillText('Energy (bars) + brightness (line)', margin, 15);
 
-    // Legend
-    const legend = [
-      ['peak', '#e94560'], ['buildup', '#f0883e'],
-      ['drop', '#6e40c9'], ['breakdown', '#1f6feb'], ['mid', '#30363d']
-    ];
+    const legend = Object.entries(colors);
+    const itemW = 78;
+    const startX = Math.max(margin, W - margin - legend.length * itemW);
+    const legendY = W < 640 ? 22 : 5;
     legend.forEach(([name, color], i) => {
-      const lx = W - 350 + i * 70;
+      const lx = startX + i * itemW;
       ctx.fillStyle = color;
-      ctx.fillRect(lx, 5, 10, 10);
+      ctx.fillRect(lx, legendY, 10, 10);
       ctx.fillStyle = '#8b949e';
       ctx.font = '9px monospace';
-      ctx.fillText(name, lx + 13, 14);
+      ctx.fillText(name, lx + 13, legendY + 9);
     });
   }
 
-  /**
-   * Render transition plan details.
-   */
-  renderTransitions(mixPlan, tracks) {
+  // ---- Transitions ----
+
+  renderTransitions(mixPlan, tracks, titleOf) {
     const container = document.getElementById('transition-list');
     if (!container || !mixPlan) return;
-
-    container.innerHTML = '';
+    container.textContent = '';
+    const name = (id) => (titleOf ? titleOf(id) : id);
 
     mixPlan.transitions.forEach((trans, i) => {
       const fromTrack = tracks[trans.from];
       const toTrack = tracks[trans.to];
-
       const card = document.createElement('div');
       card.className = 'transition-card';
 
-      const compatClass = trans.keyCompat > 0.8 ? 'compat-good'
-        : trans.keyCompat > 0.5 ? 'compat-ok' : 'compat-bad';
+      const h = document.createElement('h4');
+      h.textContent = `Transition ${i + 1}: ${name(trans.from)} → ${name(trans.to)}`;
+      card.appendChild(h);
 
-      card.innerHTML = `
-        <h4>Transition ${i + 1}: ${fromTrack?.video_id || trans.from} → ${toTrack?.video_id || trans.to}</h4>
-        <div class="detail">
-          <strong>Type:</strong> ${trans.type} (${trans.technique})<br>
-          <strong>BPM:</strong> ${trans.fromBpm} → ${trans.toBpm} (diff: ${trans.bpmDiff.toFixed(1)})<br>
-          <strong>Key:</strong> ${fromTrack?.key?.camelot || '?'} → ${toTrack?.key?.camelot || '?'}
-          <span class="${compatClass}"> (compat: ${(trans.keyCompat * 100).toFixed(0)}%)</span><br>
-          <strong>Duration:</strong> ${trans.transitionBeats} beats (${trans.crossfadeDuration.toFixed(1)}s)<br>
-          <strong>Out point:</strong> ${this._formatTime(trans.fromOutPoint)} | <strong>In point:</strong> ${this._formatTime(trans.toInPoint)}<br>
-          <strong>Playback rate adj:</strong> ${trans.bpmDiff < 0.5 ? 'none needed' : (trans.fromBpm / trans.toBpm).toFixed(3) + 'x'}
-        </div>
-      `;
+      const detail = document.createElement('div');
+      detail.className = 'detail';
+      const line = (label, value, cls) => {
+        const row = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = `${label}: `;
+        const span = document.createElement('span');
+        if (cls) span.className = cls;
+        span.textContent = value;
+        row.append(strong, span);
+        detail.appendChild(row);
+      };
+      const compatClass = trans.keyCompat > 0.8 ? 'compat-good' : trans.keyCompat > 0.5 ? 'compat-ok' : 'compat-bad';
+      line('Type', `${trans.type} (${trans.technique})`);
+      line('BPM', `${trans.fromBpm} → ${trans.toBpm}${trans.ratio && trans.ratio !== 1 ? ' (half/double time)' : ''}, ${Number.isFinite(trans.tempoDiffPct) ? `${trans.tempoDiffPct}% apart` : `diff ${Number(trans.bpmDiff).toFixed(1)}`}`);
+      line('Key', `${fromTrack?.key?.camelot || '?'} → ${toTrack?.key?.camelot || '?'} (compatibility ${(trans.keyCompat * 100).toFixed(0)}%)`, compatClass);
+      line('Length', trans.transitionBeats ? `${trans.transitionBeats} beats (${trans.crossfadeDuration.toFixed(1)}s)` : `${trans.crossfadeDuration.toFixed(1)}s`);
+      line('Points', `starts ${this._formatTime(trans.fromStartPoint)}, out by ${this._formatTime(trans.fromOutPoint)} · incoming from ${this._formatTime(trans.toInPoint)}`);
+      line('Tempo change on incoming', trans.sync && Math.abs(trans.rate - 1) > 0.001 ? `${trans.rate.toFixed(3)}x during the blend, then back to 1.000x` : 'none');
+      card.appendChild(detail);
       container.appendChild(card);
     });
   }
 
-  /**
-   * Animate live beat visualization on playing decks.
-   */
+  // ---- Live playhead on the beat grid ----
+
   _animate() {
-    // If beat canvas is visible and a track is selected, update playhead
-    if (this.selectedTrack && this.beatCanvasCtx) {
-      const track = this.engine.tracks[this.selectedTrack];
-      if (track) {
-        // Find which deck has this track
-        for (const deck of ['a', 'b']) {
-          const player = this.engine.players[deck];
-          if (!player) continue;
-          const state = player.getPlayerState?.();
-          if (state === 1) {
-            // Draw playhead on beat canvas
-            this._drawPlayhead(track, player.getCurrentTime());
-          }
-        }
+    this._animFrame = requestAnimationFrame(() => this._animate());
+    const img = this._beatImage;
+    if (!img || !this.beatCanvas || !this.beatCanvas.clientWidth) return;
+    if (img.trackId !== this.selectedTrack) return;
+
+    let time = null;
+    for (const deck of ['a', 'b']) {
+      if (this.engine.deckTrack[deck] === this.selectedTrack && this.engine.audioDecks[deck]?.loaded) {
+        time = this.engine.audioDecks[deck].getCurrentTime();
+        if (this.engine.audioDecks[deck].isPlaying()) break;
       }
     }
+    const x = time === null ? -1 : Math.round((img.margin + (time / img.duration) * img.plotW) * 2) / 2;
+    if (x === this._lastPlayheadX) return;
+    this._lastPlayheadX = x;
 
-    this._animFrame = requestAnimationFrame(() => this._animate());
-  }
-
-  _drawPlayhead(track, time) {
-    const ctx = this.beatCanvasCtx;
-    const canvas = ctx?.canvas;
-    if (!ctx || !canvas) return;
-
-    const W = canvas.clientWidth;
-    const H = 300;
-    const margin = 20;
-    const plotW = W - margin * 2;
-    const x = margin + (time / track.duration) * plotW;
-
-    // Draw a thin playhead line (without clearing - it'll be redrawn each frame)
-    // We need to redraw the whole canvas to avoid artifacts
-    this.renderBeatGrid(track);
-
-    // Now draw playhead on top
-    ctx.save();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, H);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  _renderLogEntry(entry) {
-    const logEl = document.getElementById('mix-log');
-    if (!logEl) return;
-
-    const div = document.createElement('div');
-    div.className = 'log-entry';
-
-    const typeClass = {
-      info: 'log-event',
-      event: 'log-event',
-      warn: 'log-warn',
-      error: 'log-error',
-      beat: 'log-beat'
-    }[entry.type] || 'log-event';
-
-    const timeStr = entry.time.split('T')[1]?.split('.')[0] || '';
-    div.innerHTML = `<span class="log-time">${timeStr}</span> <span class="${typeClass}">[${entry.type}]</span> ${entry.message}`;
-    logEl.appendChild(div);
-    logEl.scrollTop = logEl.scrollHeight;
+    const ctx = this.beatCanvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(img.canvas, 0, 0);
+    if (x >= 0) {
+      ctx.setTransform(img.dpr, 0, 0, img.dpr, 0, 0);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, img.H);
+      ctx.stroke();
+    }
   }
 
   _formatTime(seconds) {
-    if (!seconds && seconds !== 0) return '?';
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
-    return `${m}:${s.toString().padStart(2, '0')}`;
+    if (!Number.isFinite(seconds)) return '?';
+    return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
   }
 }
 
