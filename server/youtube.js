@@ -206,6 +206,18 @@ async function fetchPlaylist(input) {
 
 const AUDIO_FORMAT = 'bestaudio[ext=m4a]/bestaudio/best[height<=480]/best';
 
+// YouTube's "confirm you're not a bot" check depends on the server's IP address
+// and on which player client asks. When the default client is refused, the
+// others are tried and whichever gets through is remembered for later tracks.
+const ALT_CLIENTS = ['android_vr', 'tv', 'web_embedded', 'mweb', 'ios', 'web_safari'];
+let preferredClients = null; // null = yt-dlp's own default
+let blockedStreak = 0;       // tracks in a row refused with every client
+let blockedUntil = 0;        // while set, skip the alternatives and fail fast
+
+const userPinnedClients = () => /player_client/.test(process.env.YTDLP_EXTRA_ARGS || '');
+const clientArgs = (clients) => (clients ? ['--extractor-args', `youtube:player_client=${clients}`] : []);
+const succeeded = (r) => !r.error && !r.timedOut && r.code === 0;
+
 /**
  * Download the audio of one video into `workDir`.
  *
@@ -221,9 +233,10 @@ async function downloadAudio({ videoId, url, workDir, onProgress }) {
   fs.mkdirSync(workDir, { recursive: true });
   const target = url || `https://www.youtube.com/watch?v=${videoId}`;
 
-  const attempt = async () => {
+  const attempt = async (clients) => {
     const args = [
       ...tools.ytDlpBaseArgs(),
+      ...clientArgs(clients),
       '--no-playlist',
       '--no-simulate',
       '--progress', '--newline',
@@ -248,14 +261,42 @@ async function downloadAudio({ videoId, url, workDir, onProgress }) {
     return { r, file };
   };
 
-  let { r, file } = await attempt();
+  const pinned = userPinnedClients();
+  const first = pinned ? null : preferredClients;
+  let { r, file } = await attempt(first);
   if (!r.error && !r.timedOut && r.code !== 0) {
     // A stale yt-dlp is the most common cause of extraction failures: refresh once and retry.
     const err = classifyError(r.stderr);
     if (['JS_RUNTIME', 'NO_FORMAT', 'YTDLP_FAILED', 'FORBIDDEN'].includes(err.code) && (await tools.refreshYtDlp())) {
-      ({ r, file } = await attempt());
+      ({ r, file } = await attempt(first));
     }
   }
+
+  // Refused by the bot check: try the other player clients.
+  const botChecked = (res) => !res.error && !res.timedOut && res.code !== 0 && classifyError(res.stderr).code === 'BOT_CHECK';
+  if (botChecked(r) && !pinned) {
+    if (Date.now() >= blockedUntil) {
+      for (const clients of [null, ...ALT_CLIENTS].filter((c) => c !== first)) {
+        const next = await attempt(clients);
+        if (succeeded(next.r)) {
+          ({ r, file } = next);
+          if (preferredClients !== clients) console.log(`[youtube] player client "${clients || 'default'}" gets past the bot check; using it from now on`);
+          preferredClients = clients;
+          break;
+        }
+        if (!botChecked(next.r)) { ({ r, file } = next); break; } // a different, track-specific answer
+      }
+    }
+    if (botChecked(r)) {
+      // Refused with every client. After a few tracks like this, stop trying the
+      // alternatives for a while so a blocked playlist fails quickly.
+      if (++blockedStreak >= 3 && Date.now() >= blockedUntil) {
+        blockedUntil = Date.now() + 15 * 60 * 1000;
+        console.warn('[youtube] every player client is refused by the bot check; failing fast for 15 minutes');
+      }
+    }
+  }
+  if (succeeded(r)) blockedStreak = 0;
 
   if (r.error) throw new YouTubeError('NO_YTDLP', `Could not start yt-dlp: ${r.error.message}`);
   if (r.timedOut) throw new YouTubeError('NETWORK', 'The download from YouTube stalled and was cancelled.', r.stderr.slice(-300));
@@ -316,6 +357,34 @@ async function probe(videoId = 'dQw4w9WgXcQ') {
     };
   }
   const err = r.timedOut ? new YouTubeError('NETWORK', 'Timed out talking to YouTube.') : classifyError(r.stderr);
+
+  // Bot check: find out whether any other player client gets through from this server.
+  if (err.code === 'BOT_CHECK' && !userPinnedClients()) {
+    const tried = ['default: refused (bot check)'];
+    for (const clients of ALT_CLIENTS) {
+      const alt = await run(bin, [
+        ...tools.ytDlpBaseArgs(), ...clientArgs(clients), '--no-playlist', '--simulate', '-f', AUDIO_FORMAT,
+        '--print', 'RESULT=%(id)s|%(format_id)s', '--', `https://www.youtube.com/watch?v=${videoId}`,
+      ], { timeout: 90000 });
+      if (succeeded(alt) && /^RESULT=/m.test(alt.stdout)) {
+        preferredClients = clients;
+        blockedStreak = 0;
+        blockedUntil = 0;
+        return {
+          ok: true,
+          message: `YouTube refuses this server's default request, but the "${clients}" player client gets through. Downloads will use it.`,
+          ms: Date.now() - started,
+          log: [...interesting, ...tried, `${clients}: OK`],
+        };
+      }
+      tried.push(`${clients}: ${alt.timedOut ? 'timed out' : `refused (${classifyError(alt.stderr).code})`}`);
+    }
+    return {
+      ok: false, code: err.code, detail: err.detail, ms: Date.now() - started,
+      message: `${err.message} Every player client was refused, so this needs cookies, a proxy, or running the app on your own computer.`,
+      log: [...interesting, ...tried],
+    };
+  }
   return { ok: false, code: err.code, message: err.message, detail: err.detail, ms, log: interesting };
 }
 
