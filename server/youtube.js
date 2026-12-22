@@ -209,7 +209,11 @@ const AUDIO_FORMAT = 'bestaudio[ext=m4a]/bestaudio/best[height<=480]/best';
 // YouTube's "confirm you're not a bot" check depends on the server's IP address
 // and on which player client asks. When the default client is refused, the
 // others are tried and whichever gets through is remembered for later tracks.
-const ALT_CLIENTS = ['android_vr', 'tv', 'web_embedded', 'mweb', 'ios', 'web_safari'];
+// web_embedded first: on Railway it got through on addresses where every other
+// client was refused or answered with HTTP 403.
+const ALT_CLIENTS = ['web_embedded', 'android_vr', 'tv_simply', 'mweb', 'web_music', 'web_safari'];
+// Failures that depend on the client or the server's address, not on the video.
+const CLIENT_ERRORS = new Set(['BOT_CHECK', 'FORBIDDEN', 'NO_FORMAT', 'JS_RUNTIME', 'YTDLP_FAILED']);
 let preferredClients = null; // null = yt-dlp's own default
 let blockedStreak = 0;       // tracks in a row refused with every client
 let blockedUntil = 0;        // while set, skip the alternatives and fail fast
@@ -234,6 +238,9 @@ async function downloadAudio({ videoId, url, workDir, onProgress }) {
   const target = url || `https://www.youtube.com/watch?v=${videoId}`;
 
   const attempt = async (clients) => {
+    // Never resume another client's partial file: it may be a different format.
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.mkdirSync(workDir, { recursive: true });
     const args = [
       ...tools.ytDlpBaseArgs(),
       ...clientArgs(clients),
@@ -272,28 +279,31 @@ async function downloadAudio({ videoId, url, workDir, onProgress }) {
     }
   }
 
-  // Refused by the bot check: try the other player clients.
-  const botChecked = (res) => !res.error && !res.timedOut && res.code !== 0 && classifyError(res.stderr).code === 'BOT_CHECK';
-  if (botChecked(r) && !pinned) {
-    if (Date.now() >= blockedUntil) {
-      for (const clients of [null, ...ALT_CLIENTS].filter((c) => c !== first)) {
+  // Refused, or served something unusable: try the other player clients.
+  const errorCode = (res) => (res.error || res.timedOut || res.code === 0 ? null : classifyError(res.stderr).code);
+  const firstCode = errorCode(r);
+  if (CLIENT_ERRORS.has(firstCode) && !pinned) {
+    const failFast = firstCode === 'BOT_CHECK' && Date.now() < blockedUntil;
+    if (!failFast) {
+      for (const clients of [...ALT_CLIENTS, null].filter((c) => c !== first)) {
         const next = await attempt(clients);
         if (succeeded(next.r)) {
           ({ r, file } = next);
-          if (preferredClients !== clients) console.log(`[youtube] player client "${clients || 'default'}" gets past the bot check; using it from now on`);
-          preferredClients = clients;
+          if (firstCode === 'BOT_CHECK' && preferredClients !== clients) {
+            console.log(`[youtube] player client "${clients || 'default'}" gets past the bot check; using it from now on`);
+            preferredClients = clients;
+          }
           break;
         }
-        if (!botChecked(next.r)) { ({ r, file } = next); break; } // a different, track-specific answer
+        const code = errorCode(next.r);
+        // An answer about the video itself (private, removed, ...) is final.
+        if (code && !CLIENT_ERRORS.has(code)) { ({ r, file } = next); break; }
       }
     }
-    if (botChecked(r)) {
-      // Refused with every client. After a few tracks like this, stop trying the
-      // alternatives for a while so a blocked playlist fails quickly.
-      if (++blockedStreak >= 3 && Date.now() >= blockedUntil) {
-        blockedUntil = Date.now() + 15 * 60 * 1000;
-        console.warn('[youtube] every player client is refused by the bot check; failing fast for 15 minutes');
-      }
+    if (errorCode(r) === 'BOT_CHECK' && ++blockedStreak >= 3 && Date.now() >= blockedUntil) {
+      // Refused with every client for several tracks: fail fast for a while.
+      blockedUntil = Date.now() + 15 * 60 * 1000;
+      console.warn('[youtube] every player client is refused by the bot check; failing fast for 15 minutes');
     }
   }
   if (succeeded(r)) blockedStreak = 0;

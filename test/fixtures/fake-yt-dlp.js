@@ -44,6 +44,8 @@ const TRACKS = {
   okTrack0001: { bpm: 122, root: 9, mode: 'minor', bars: 16, leadIn: 0.4, seed: 101 },
   okTrack0002: { bpm: 125, root: 4, mode: 'minor', bars: 16, leadIn: 0.25, seed: 102 },
   okTrack0003: { bpm: 127, root: 11, mode: 'minor', bars: 16, leadIn: 0.5, seed: 103 },
+  embedOnly01: { bpm: 126, root: 0, mode: 'minor', bars: 16, leadIn: 0.3, seed: 105 },
+  embedOnly02: { bpm: 128, root: 5, mode: 'minor', bars: 16, leadIn: 0.3, seed: 106 },
   webmTrack01: { bpm: 124, root: 2, mode: 'major', bars: 16, leadIn: 0.3, seed: 104 },
 };
 
@@ -91,6 +93,16 @@ if (has('--simulate')) {
   process.exit(0);
 }
 
+// Only the embedded client can fetch these, as seen on blocked cloud addresses.
+if (id.startsWith('embedOnly')) {
+  const client = (/player_client=(\w+)/.exec(argv.join(' ')) || [])[1] || 'default';
+  if (client !== 'web_embedded') {
+    console.error(id === 'embedOnly01'
+      ? 'ERROR: unable to download video data: HTTP Error 403: Forbidden'
+      : `ERROR: [youtube] ${id}: Sign in to confirm you\u2019re not a bot.`);
+    process.exit(1);
+  }
+}
 const spec = TRACKS[id];
 if (!spec) {
   console.error(`ERROR: [youtube] ${id}: Video unavailable. This video is not available`);

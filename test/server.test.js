@@ -135,6 +135,11 @@ test('analysis job: progress states, results, and per-track errors', async () =>
   assert.ok(again.job.tracks.every((t) => t.state === 'done' && t.cached));
 });
 
+test('tracks refused with one player client are fetched with another', async () => {
+  const { job } = await runJob(['embedOnly01', 'embedOnly02']);
+  assert.deepEqual(job.tracks.map((t) => [t.state, t.error && t.error.code]), [['done', null], ['done', null]]);
+});
+
 test('audio is served as browser-playable AAC with range support', async () => {
   const full = await fetch(`${BASE}/api/audio/okTrack0001`);
   assert.equal(full.status, 200);

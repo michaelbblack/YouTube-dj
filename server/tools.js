@@ -218,6 +218,9 @@ function ytDlpBaseArgs() {
     '--retries', '3',
     '--extractor-retries', '2',
   ];
+  // YouTube distrusts cloud IPv6 addresses even more than IPv4 ones, and a
+  // download fails if its two halves use different addresses.
+  if (!/--force-ipv|(^|\s)-[46](\s|$)|--source-address/.test(process.env.YTDLP_EXTRA_ARGS || '')) args.push('--force-ipv4');
   const cookies = resolveCookiesFile();
   if (cookies) args.push('--cookies', cookies);
   if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
