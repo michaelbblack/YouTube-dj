@@ -82,7 +82,7 @@ function classifyError(stderr, fallback) {
   if (has(/confirm you.{0,3}re not a bot/i) || has(/Sign in to confirm (that )?you/i) && !has(/confirm your age/i)) {
     return new YouTubeError('BOT_CHECK',
       'YouTube refused this server ("Sign in to confirm you\'re not a bot"). YouTube does this to many cloud-hosting IP addresses. ' +
-      'The address decides it: on Railway, run the app in a sandbox instead of a service (see the README). YouTube cookies (YTDLP_COOKIES) or a proxy (YTDLP_PROXY) are the alternatives.', detail);
+      'It depends on the address, so redeploying the server often helps. YouTube cookies (YTDLP_COOKIES) or a proxy (YTDLP_PROXY) are the alternatives.', detail);
   }
   if (has(/confirm your age|age[- ]restricted|inappropriate for some users/i)) {
     return new YouTubeError('AGE_RESTRICTED', 'This video is age-restricted, so YouTube will not serve it without a signed-in account.', detail);

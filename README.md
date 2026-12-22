@@ -88,22 +88,20 @@ add-on). **Safari and all iPhone/iPad browsers do not support Web MIDI.**
 
 No configuration is needed: `npm ci` and `npm start`. The health endpoint is `/api/health`.
 
-### Getting past "Sign in to confirm you're not a bot" on Railway
+### "Sign in to confirm you're not a bot" on Railway
 
-YouTube decides this mostly by IP address. Measured on Railway in December 2026 with the same
-ordinary playlist tracks and the same code:
+YouTube decides this mostly by the server's IP address, and Railway's addresses differ from one
+machine to the next. In December 2026, with the same ordinary playlist tracks, some Railway machines
+were refused for every track and others for none. What the app does about it: it uses IPv4 (IPv6 did
+much worse: 2 of 10 against 10 of 10 on the same machine) and retries refused tracks with YouTube's
+other player clients, starting with the embedded player.
 
-| Where it ran | Tracks downloaded |
-| --- | --- |
-| Railway service, Amsterdam or US West | 0 of 15 |
-| Railway sandbox, IPv4 | 15 of 15 |
-| Railway sandbox, IPv6 | 2 of 10 |
+If it still happens:
 
-So on Railway, run the app in a **sandbox** built from this repository rather than relying on the
-service. A sandbox has its own public URL, sleeps when idle (sleeping is not billed) and wakes on the
-next request. It does not redeploy on `git push`; create a new one to update. YouTube may change its
-mind about any address at any time: **Debug Panel -> System -> Test YouTube access** shows the current
-state. Other settings:
+1. **Debug Panel -> System -> Test YouTube access** checks ordinary tracks and shows the reason.
+2. **Redeploy** the service (Railway -> Deployments -> Redeploy). It may land on another address.
+   Analyze tracks again afterwards: the cache is cleared by a deploy unless `DATA_DIR` is on a volume.
+3. Otherwise use cookies or a proxy:
 
 | Variable | Purpose |
 | --- | --- |
