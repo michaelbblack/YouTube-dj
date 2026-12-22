@@ -196,6 +196,13 @@ function start() {
   const server = app.listen(config.PORT, () => {
     console.log(`YouTube DJ listening on http://localhost:${config.PORT}` + (config.COMMIT ? ` (commit ${config.COMMIT.slice(0, 7)})` : ''));
   });
+  // Hosts stop containers with SIGTERM; exit cleanly so it is not reported as a crash.
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.once(sig, () => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref();
+    });
+  }
   return server;
 }
 

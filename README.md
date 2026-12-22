@@ -88,9 +88,22 @@ add-on). **Safari and all iPhone/iPad browsers do not support Web MIDI.**
 
 No configuration is needed: `npm ci` and `npm start`. The health endpoint is `/api/health`.
 
-YouTube limits what cloud servers may download. If tracks fail with *"Sign in to confirm you're not a
-bot"*, YouTube is refusing the server's IP address — this is not a bug in the app. Open
-**Debug Panel → System → Test YouTube access** to see exactly what the server gets. Options:
+### Getting past "Sign in to confirm you're not a bot" on Railway
+
+YouTube decides this mostly by IP address. Measured on Railway in December 2026 with the same
+ordinary playlist tracks and the same code:
+
+| Where it ran | Tracks downloaded |
+| --- | --- |
+| Railway service, Amsterdam or US West | 0 of 15 |
+| Railway sandbox, IPv4 | 15 of 15 |
+| Railway sandbox, IPv6 | 2 of 10 |
+
+So on Railway, run the app in a **sandbox** built from this repository rather than relying on the
+service. A sandbox has its own public URL, sleeps when idle (sleeping is not billed) and wakes on the
+next request. It does not redeploy on `git push`; create a new one to update. YouTube may change its
+mind about any address at any time: **Debug Panel -> System -> Test YouTube access** shows the current
+state. Other settings:
 
 | Variable | Purpose |
 | --- | --- |
@@ -103,9 +116,6 @@ bot"*, YouTube is refusing the server's IP address — this is not a bug in the 
 | `ANALYZE_CONCURRENCY` | Tracks prepared in parallel (default 2) |
 | `MAX_CACHE_MB` | Disk budget for cached audio (default 2000) |
 | `YTDLP_PATH`, `FFMPEG_PATH` | Use specific binaries instead of the managed ones |
-
-Running the app on your own computer avoids the problem entirely, because YouTube sees your home
-connection.
 
 ## Tests
 

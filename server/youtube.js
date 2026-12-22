@@ -82,7 +82,7 @@ function classifyError(stderr, fallback) {
   if (has(/confirm you.{0,3}re not a bot/i) || has(/Sign in to confirm (that )?you/i) && !has(/confirm your age/i)) {
     return new YouTubeError('BOT_CHECK',
       'YouTube refused this server ("Sign in to confirm you\'re not a bot"). YouTube does this to many cloud-hosting IP addresses. ' +
-      'To fix it, add YouTube cookies (YTDLP_COOKIES) or a proxy (YTDLP_PROXY) to the server, or run the app on your own computer.', detail);
+      'The address decides it: on Railway, run the app in a sandbox instead of a service (see the README). YouTube cookies (YTDLP_COOKIES) or a proxy (YTDLP_PROXY) are the alternatives.', detail);
   }
   if (has(/confirm your age|age[- ]restricted|inappropriate for some users/i)) {
     return new YouTubeError('AGE_RESTRICTED', 'This video is age-restricted, so YouTube will not serve it without a signed-in account.', detail);
@@ -321,7 +321,7 @@ async function downloadAudio({ videoId, url, workDir, onProgress }) {
  * Check whether this server can extract a video right now, without downloading
  * anything. Powers the "System" tab so production problems are visible.
  */
-async function probe(videoId = 'dQw4w9WgXcQ') {
+async function probeVideo(videoId) {
   const started = Date.now();
   let bin;
   try {
@@ -381,11 +381,35 @@ async function probe(videoId = 'dQw4w9WgXcQ') {
     }
     return {
       ok: false, code: err.code, detail: err.detail, ms: Date.now() - started,
-      message: `${err.message} Every player client was refused, so this needs cookies, a proxy, or running the app on your own computer.`,
+      message: `${err.message} Every player client was refused.`,
       log: [...interesting, ...tried],
     };
   }
   return { ok: false, code: err.code, message: err.message, detail: err.detail, ms, log: interesting };
+}
+
+// A blocked server is still served very popular videos, so one famous video
+// proves nothing: ordinary tracks are checked first.
+const PROBE_VIDEOS = ['OvW5y3lZ7rc', 'LQkrsm9xVxg', 'dQw4w9WgXcQ'];
+
+async function probe(videoIds = PROBE_VIDEOS) {
+  const started = Date.now();
+  const results = [];
+  for (const id of videoIds) {
+    const r = await probeVideo(id);
+    results.push({ id, ...r });
+    if (r.code === 'NO_YTDLP') break;
+  }
+  const passed = results.filter((r) => r.ok).length;
+  const summary = results.map((r) => `${r.id}: ${r.ok ? 'OK' : `refused (${r.code})`}`);
+  const main = results.find((r) => !r.ok) || results[0];
+  return {
+    ...main,
+    ok: passed === results.length,
+    message: passed === results.length ? `${main.message} All ${passed} test videos passed.` : `${passed} of ${results.length} test videos passed. ${main.message}`,
+    ms: Date.now() - started,
+    log: [...summary, ...(main.log || [])],
+  };
 }
 
 module.exports = {
