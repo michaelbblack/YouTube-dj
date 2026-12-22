@@ -8,6 +8,7 @@ const config = require('./config');
 const tools = require('./tools');
 const youtube = require('./youtube');
 const demo = require('./demo-generator');
+const cues = require('./cues');
 const { generateMixPlan } = require('./mixplan');
 const { ANALYSIS_VERSION } = require('./analyzer');
 const {
@@ -134,6 +135,16 @@ app.get('/api/analysis/:videoId', (req, res) => {
   const a = readAnalysis(id);
   if (!a) return sendError(res, 404, 'NOT_ANALYZED', 'Not analyzed yet');
   res.json(a);
+});
+
+// ---- Cue points ----
+
+app.get('/api/cues', (req, res) => res.json({ cues: cues.load() }));
+
+app.post('/api/cues/:videoId', (req, res) => {
+  const id = String(req.params.videoId);
+  if (!isValidId(id)) return sendError(res, 400, 'BAD_ID', 'Invalid video id');
+  res.json(cues.save(id, req.body));
 });
 
 // ---- Audio for the decks ----

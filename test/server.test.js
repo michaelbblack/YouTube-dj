@@ -195,6 +195,16 @@ test('offline demo tracks are analyzed by the real pipeline', async () => {
   assert.ok(plan.json.transitions.every((t) => t.sync), 'every demo transition is beat-matched');
 });
 
+test('cue points are stored per track, validated, and removable', async () => {
+  const save = await api('/api/cues/okTrack0001', { cue: 12.3456, hot: { 1: 3, 8: 40.5, 9: 1, 2: 'x', 3: -4 } });
+  assert.deepEqual(save.json, { hot: { 1: 3, 8: 40.5 }, cue: 12.346 });
+  assert.deepEqual((await api('/api/cues')).json.cues.okTrack0001, save.json);
+  assert.ok(fs.existsSync(path.join(dataDir, 'cues.json')));
+  await api('/api/cues/okTrack0001', { hot: {} });
+  assert.equal((await api('/api/cues')).json.cues.okTrack0001, undefined);
+  assert.equal((await api('/api/cues/..%2Fx', { cue: 1 })).status, 400);
+});
+
 test('YouTube probe and unknown routes', async () => {
   const probe = await api('/api/diagnostics/youtube?force=1');
   assert.equal(probe.status, 200);

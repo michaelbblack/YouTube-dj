@@ -679,6 +679,101 @@ async function scenarioVideo(browser, yt) {
 // Scenario: phone-sized screen
 // ---------------------------------------------------------------------------
 
+async function scenarioController(browser, demo) {
+  report.start('DJControl Mix Ultra: cue points, tempo matching and volume from the hardware');
+  let { context, page, errors } = await openApp(browser, demo.base, { init: fakeMidiInit });
+  await loadOfflineDemo(page);
+  const midi = (...b) => page.evaluate((x) => window.__midi.send(...x), b);
+  const near = (x, y, tol = 0.06) => Math.abs(x - y) < tol;
+  const first = await page.evaluate(() => playlist[0].id);
+
+  // Choose and load tracks from the controller
+  await midi(0xb0, 1, 1);
+  await midi(0x91, 13, 127);
+  await midi(0xb0, 1, 1);
+  await midi(0x92, 13, 127);
+  await page.waitForFunction(() => engine.audioDecks.a.loaded && engine.audioDecks.b.loaded, null, { timeout: 15000 });
+  let st = await engineState(page);
+  report.ok(st.decks.a.videoId === first && st.decks.b.videoId !== first, 'browse knob and LOAD buttons put tracks on the decks');
+
+  // Cue points
+  for (let i = 0; i < 12; i++) await midi(0xb4, 10, 1); // shift + wheel: +3 s
+  await sleep(150);
+  const spot = (await engineState(page)).decks.a.time;
+  await midi(0x91, 6, 127);
+  st = await engineState(page);
+  report.ok(near(st.decks.a.cuePoint, spot) && spot > 2.5, 'CUE while stopped sets the cue point here', `${spot.toFixed(2)}s`);
+  await midi(0x91, 7, 127);
+  await sleep(700);
+  await midi(0x96, 0, 127);
+  const pad1 = await page.evaluate(() => engine.hotcues.a[1]);
+  await sleep(500);
+  await midi(0x96, 7, 127);
+  const pad8 = await page.evaluate(() => engine.hotcues.a[8]);
+  await midi(0x91, 6, 127);
+  await sleep(100);
+  st = await engineState(page);
+  report.ok(!st.decks.a.playing && near(st.decks.a.time, spot), 'CUE while playing returns to that cue point');
+  report.ok(pad1 > spot && pad8 > pad1, 'pads 1 and 8 store hot cues', `${pad1.toFixed(2)}s, ${pad8.toFixed(2)}s`);
+  await sleep(400);
+  report.ok(errors.length === 0, 'no JavaScript errors', errors.join(' | ') || 'none');
+  await context.close();
+
+  // A different browser session: nothing in local storage
+  ({ context, page, errors } = await openApp(browser, demo.base, { init: fakeMidiInit }));
+  await loadOfflineDemo(page);
+  await midi(0xb0, 1, 1);
+  await midi(0x91, 13, 127);
+  await midi(0xb0, 1, 1);
+  await midi(0x92, 13, 127);
+  await page.waitForFunction(() => engine.audioDecks.a.loaded && engine.audioDecks.b.loaded, null, { timeout: 15000 });
+  st = await engineState(page);
+  const lit = await page.evaluate(() => [...document.querySelectorAll('#hotcues-a .set')].map((b) => b.dataset.n).join());
+  report.ok(near(st.decks.a.time, spot) && lit === '1,8', 'cue point and hot cues are back in a fresh browser', `cue ${st.decks.a.time.toFixed(2)}s, pads ${lit}`);
+  await sleep(300);
+  report.ok(await page.evaluate(() => window.__midi.sent.some((m) => m[0] === 0x96 && m[1] === 7 && m[2] === 127)), 'remembered pads light up on the controller');
+  await midi(0x96, 0, 127);
+  await sleep(100);
+  report.ok(near((await engineState(page)).decks.a.time, pad1), 'pressing a remembered pad jumps to it');
+  await midi(0x96, 8, 127);
+  await sleep(300);
+  const stored = await page.evaluate(async (id) => (await (await fetch('/api/cues')).json()).cues[id], first);
+  report.ok(!stored.hot[1] && stored.hot[8] > 0 && stored.cue > 0, 'shift + pad forgets one hot cue and keeps the rest', JSON.stringify(stored));
+
+  // Tempo matching
+  await midi(0x91, 7, 127);
+  await midi(0x92, 7, 127);
+  await sleep(400);
+  await midi(0xb2, 8, 64);
+  await midi(0xb2, 40, 0);
+  await midi(0x92, 5, 127);
+  await sleep(2600);
+  st = await engineState(page);
+  report.ok(near(st.decks.a.bpm, st.decks.b.bpm, 0.05), 'SYNC matches the tempos', `${st.decks.a.bpm.toFixed(2)} / ${st.decks.b.bpm.toFixed(2)} BPM`);
+  report.ok(await page.evaluate(() => window.__midi.sent.some((m) => m[0] === 0x92 && m[1] === 5 && m[2] === 127)), 'SYNC light comes on while tempos match');
+  const synced = st.decks.b.baseRate;
+  await midi(0xb2, 8, 66);
+  report.ok(near((await engineState(page)).decks.b.baseRate, synced, 1e-6) && /tempo fader/.test(await page.textContent('#status-text')), 'touching the tempo fader after SYNC does not make the tempo jump', await page.textContent('#status-text'));
+  const target = Math.round((((synced - 1) / 0.08) / 2 + 0.5) * 127);
+  const step = target < 66 ? -4 : 4;
+  for (let v = 66; Math.abs(v - target) > 4; v += step) await midi(0xb2, 8, v);
+  await midi(0xb2, 8, target);
+  await midi(0xb2, 8, target + step);
+  await midi(0xb2, 8, target + 2 * step);
+  report.ok(!near((await engineState(page)).decks.b.baseRate, synced, 0.003), 'the fader takes over once it reaches the matched tempo');
+
+  // Volume
+  await midi(0xb1, 0, 0);
+  await midi(0xb2, 0, 127);
+  await midi(0xb0, 0, 127);
+  await midi(0xb0, 3, 100);
+  st = await engineState(page);
+  report.ok(st.decks.a.volume === 0 && st.decks.b.volume === 100 && st.crossfade === 100 && near(st.masterVolume, 78.7, 1), 'volume faders, crossfader and master follow the hardware');
+  report.ok(errors.length === 0, 'no JavaScript errors', errors.join(' | ') || 'none');
+  await shot(page, 'controller');
+  await context.close();
+}
+
 function safariGestureInit() {
   // Safari's rule: audio may start only from click/mouseup/touchend/keydown, not pointer/mouse-down;
   // an element started that way may be started again later from script.
@@ -744,7 +839,7 @@ async function main() {
   try {
     let demo;
     let yt;
-    if (['mix', 'manual', 'midi', 'mobile', 'safari'].some(wants)) {
+    if (['mix', 'manual', 'midi', 'mobile', 'safari', 'controller'].some(wants)) {
       demo = await startServer({ port: Number(process.env.E2E_PORT || 3391), name: 'demo' });
       servers.push(demo);
     }
@@ -757,6 +852,7 @@ async function main() {
     if (wants('manual')) await scenarioManual(browser, demo);
     if (wants('midi')) await scenarioMidi(browser, demo);
     if (wants('video')) await scenarioVideo(browser, yt);
+    if (wants('controller')) await scenarioController(browser, demo);
     if (wants('safari')) await scenarioSafari(browser, demo);
     if (wants('mobile')) await scenarioMobile(browser, demo);
   } finally {

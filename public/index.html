@@ -51,13 +51,17 @@
           </div>
           <div class="deck-transport">
             <button type="button" class="transport-btn play-btn" id="play-a" onclick="deckPlay('a')" title="Play / pause">&#9654;</button>
-            <button type="button" class="transport-btn" id="cue-a" onclick="deckCue('a')" title="Stop and return to the cue point">CUE</button>
+            <button type="button" class="transport-btn" id="cue-a" onclick="deckCue('a', event)" title="Playing: stop and return to the cue point. Stopped: set the cue point here. Shift-click: always return.">CUE</button>
             <button type="button" class="transport-btn" id="sync-a" onclick="deckSync('a')" title="Match tempo and beats to deck B">SYNC</button>
             <span class="hotcues" id="hotcues-a">
               <button type="button" class="hotcue-btn" data-n="1" onclick="deckHotcue('a',1,event)" title="Hot cue 1 (shift-click clears)">1</button>
               <button type="button" class="hotcue-btn" data-n="2" onclick="deckHotcue('a',2,event)" title="Hot cue 2 (shift-click clears)">2</button>
               <button type="button" class="hotcue-btn" data-n="3" onclick="deckHotcue('a',3,event)" title="Hot cue 3 (shift-click clears)">3</button>
               <button type="button" class="hotcue-btn" data-n="4" onclick="deckHotcue('a',4,event)" title="Hot cue 4 (shift-click clears)">4</button>
+              <button type="button" class="hotcue-btn" data-n="5" onclick="deckHotcue('a',5,event)" title="Hot cue 5 (shift-click clears)">5</button>
+              <button type="button" class="hotcue-btn" data-n="6" onclick="deckHotcue('a',6,event)" title="Hot cue 6 (shift-click clears)">6</button>
+              <button type="button" class="hotcue-btn" data-n="7" onclick="deckHotcue('a',7,event)" title="Hot cue 7 (shift-click clears)">7</button>
+              <button type="button" class="hotcue-btn" data-n="8" onclick="deckHotcue('a',8,event)" title="Hot cue 8 (shift-click clears)">8</button>
             </span>
           </div>
           <div class="deck-tempo">
@@ -128,13 +132,17 @@
           </div>
           <div class="deck-transport">
             <button type="button" class="transport-btn play-btn" id="play-b" onclick="deckPlay('b')" title="Play / pause">&#9654;</button>
-            <button type="button" class="transport-btn" id="cue-b" onclick="deckCue('b')" title="Stop and return to the cue point">CUE</button>
+            <button type="button" class="transport-btn" id="cue-b" onclick="deckCue('b', event)" title="Playing: stop and return to the cue point. Stopped: set the cue point here. Shift-click: always return.">CUE</button>
             <button type="button" class="transport-btn" id="sync-b" onclick="deckSync('b')" title="Match tempo and beats to deck A">SYNC</button>
             <span class="hotcues" id="hotcues-b">
               <button type="button" class="hotcue-btn" data-n="1" onclick="deckHotcue('b',1,event)" title="Hot cue 1 (shift-click clears)">1</button>
               <button type="button" class="hotcue-btn" data-n="2" onclick="deckHotcue('b',2,event)" title="Hot cue 2 (shift-click clears)">2</button>
               <button type="button" class="hotcue-btn" data-n="3" onclick="deckHotcue('b',3,event)" title="Hot cue 3 (shift-click clears)">3</button>
               <button type="button" class="hotcue-btn" data-n="4" onclick="deckHotcue('b',4,event)" title="Hot cue 4 (shift-click clears)">4</button>
+              <button type="button" class="hotcue-btn" data-n="5" onclick="deckHotcue('b',5,event)" title="Hot cue 5 (shift-click clears)">5</button>
+              <button type="button" class="hotcue-btn" data-n="6" onclick="deckHotcue('b',6,event)" title="Hot cue 6 (shift-click clears)">6</button>
+              <button type="button" class="hotcue-btn" data-n="7" onclick="deckHotcue('b',7,event)" title="Hot cue 7 (shift-click clears)">7</button>
+              <button type="button" class="hotcue-btn" data-n="8" onclick="deckHotcue('b',8,event)" title="Hot cue 8 (shift-click clears)">8</button>
             </span>
           </div>
           <div class="deck-tempo">

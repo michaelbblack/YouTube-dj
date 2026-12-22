@@ -215,11 +215,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid #58a6ff; outline-
 .transport-btn.play-btn svg { width: 14px; height: 14px; fill: currentColor; display: block; }
 .transport-btn.play-btn.playing { background: #238636; border-color: #2ea043; }
 
-.hotcues { display: inline-flex; gap: 4px; margin-left: auto; }
+.hotcues { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; flex: 1 1 100%; }
 
 .hotcue-btn {
   padding: 6px 0;
-  width: 30px;
+  min-width: 0;
   background: #21262d;
   border: 1px solid #30363d;
   font-size: 12px;
@@ -436,6 +436,7 @@ input[type="range"]:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .track-item:hover { border-color: #30363d; }
 .track-item.selected { background: #1c2330; }
+.track-item.cursor { outline: 2px solid #d29922; outline-offset: -2px; }
 .track-item.next { border-color: #f0883e; }
 .track-item.playing-a { border-color: #58a6ff; }
 .track-item.playing-b { border-color: #e94560; }
@@ -911,6 +912,6 @@ input[type="range"]:disabled { opacity: 0.5; cursor: not-allowed; }
   .track-item .load-btns { grid-area: load; }
   .load-btn { width: 30px; padding: 8px 0; }
   .transport-btn { padding: 10px 12px; }
-  .hotcue-btn { width: 34px; padding: 10px 0; }
+  .hotcue-btn { padding: 10px 0; }
   .system-label { min-width: 0; width: 100%; }
 }

@@ -123,6 +123,12 @@ function handleEngineEvent(event, data) {
       if (btn) btn.classList.toggle('set', data.time !== undefined);
       break;
     }
+    case 'cues-changed':
+      saveCues(data.videoId, data.cues);
+      break;
+    case 'cue-set':
+      setStatus(`Deck ${data.deck.toUpperCase()}: cue point set at ${formatTime(data.time)} and remembered for this track.`);
+      break;
     case 'play':
     case 'pause':
     case 'cue':
@@ -395,8 +401,44 @@ function deckPlay(deck) {
   engine.togglePlay(deck);
 }
 
-function deckCue(deck) {
-  engine.cueDeck(deck);
+// Cue points live on the server, so they follow you to any browser. Saves of one track go out in order.
+const cueSaves = {};
+function saveCues(videoId, cues) {
+  cueSaves[videoId] = (cueSaves[videoId] || Promise.resolve())
+    .then(() => api(`/api/cues/${encodeURIComponent(videoId)}`, cues))
+    .catch((err) => setStatus(`The cue point works now but could not be saved: ${err.message}`));
+}
+
+async function loadCues() {
+  try {
+    engine.savedCues = { ...(await api('/api/cues')).cues, ...engine.savedCues };
+  } catch (err) {
+    setStatus(`Saved cue points could not be loaded: ${err.message}`);
+  }
+}
+
+/** Playlist cursor, moved with the controller's browse knob. */
+let cursorId = null;
+function moveCursor(steps) {
+  if (!playlist.length || !steps) return;
+  const at = playlist.findIndex((t) => t.id === cursorId);
+  const next = Math.max(0, Math.min(playlist.length - 1, at < 0 ? 0 : at + steps));
+  cursorId = playlist[next].id;
+  for (const [id, r] of trackRows) r.row.classList.toggle('cursor', id === cursorId);
+  trackRows.get(cursorId).row.scrollIntoView({ block: 'nearest' });
+}
+
+function handleMidiAppAction(action, deck, amount) {
+  if (action === 'browse') moveCursor(amount);
+  else if (action === 'load') {
+    if (cursorId && trackRows.has(cursorId)) loadToDeck(deck, cursorId);
+    else setStatus('Turn the browse knob to choose a track in the playlist, then press LOAD.');
+  }
+}
+
+function deckCue(deck, event) {
+  if (event && event.shiftKey) engine.cueDeck(deck);
+  else engine.pressCue(deck);
 }
 
 function deckSync(deck) {
@@ -582,6 +624,7 @@ function updateTrackRow(id) {
   r.btnB.disabled = !analysis;
   r.row.classList.toggle('failed', !!trackStatus[id] && trackStatus[id].state === 'error');
   r.row.classList.toggle('selected', id === selectedTrackId);
+  r.row.classList.toggle('cursor', id === cursorId);
 }
 
 function updateTrackListHighlights() {
@@ -934,6 +977,16 @@ async function initMIDI() {
     const kind = msg.type === 0xb0 ? 'CC' : msg.type === 0x90 ? 'Note on' : msg.type === 0x80 ? 'Note off' : `0x${msg.type.toString(16)}`;
     node.textContent = `Last message: channel ${msg.channel + 1}, ${kind} ${msg.data1}, value ${msg.data2}${msg.action ? ` → ${msg.action}` : ' (not mapped)'}`;
   };
+  midiController.onAppAction = handleMidiAppAction;
+  let waiting = false;
+  midiController.onPickup = ({ control, deck, inControl, direction }) => {
+    if (!inControl) {
+      const what = control === 'pitch' ? `deck ${deck.toUpperCase()}'s tempo fader` : 'the crossfader';
+      const where = control === 'pitch' ? `towards ${((engine.baseRate[deck] - 1) * 100).toFixed(1)}%` : `towards deck ${engine.crossfadeValue > 50 ? 'B' : 'A'}`;
+      setStatus(`Move ${what} ${where} to take control. The software changed it, and this avoids a jump.`);
+    } else if (waiting) setStatus('Fader is in control again.');
+    waiting = !inControl;
+  };
   midiController.onLearnComplete = (key, target) => {
     $('midi-learn-status').textContent = `Mapped ${formatMidiKey(key)} → ${target.action}${target.deck ? ` (deck ${target.deck.toUpperCase()})` : ''}`;
     document.querySelectorAll('.midi-learn-btn.learning').forEach((b) => b.classList.remove('learning'));
@@ -1011,7 +1064,7 @@ function updateMidiMappingDisplay() {
     return;
   }
   const labels = new Map(MIDIController.getActions().map((a) => [a.action, a.label]));
-  for (let n = 1; n <= 4; n++) labels.set(`hotcue_clear${n}`, `Clear Hot Cue ${n}`);
+  for (let n = 1; n <= 8; n++) labels.set(`hotcue_clear${n}`, `Clear Hot Cue ${n}`);
   for (const [key, val] of entries) {
     const row = el('div', `midi-mapping-entry${val.learned ? ' learned' : ''}`);
     row.append(
@@ -1044,6 +1097,7 @@ function startApp() {
   } catch { /* storage unavailable */ }
   $('keylock-btn').classList.toggle('active', engine.keyLock);
   loadYouTubeApi();
+  loadCues();
   initMIDI();
   refreshSystemInfo().then((h) => {
     if (!h) return;

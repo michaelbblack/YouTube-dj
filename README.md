@@ -65,7 +65,7 @@ single long request, and the server stays responsive while it works.
 3. **AUTO MIX** plays the planned order. **TRANSITION NOW** brings the next transition forward;
    **STOP** stops.
 4. Manual mixing: the **A** / **B** buttons on a track load it onto a deck. Each deck has play, cue,
-   sync, four hot cues (shift-click clears), a tempo slider (±8 %), a 3-band EQ and a volume fader.
+   sync, eight hot cues (shift-click clears), a tempo slider (±8 %), a 3-band EQ and a volume fader.
 5. **Debug Panel**: tempo estimates, beat grid with live playhead, energy map, planned transitions,
    a mix log, and a **System** tab showing the server's tools with a one-click YouTube access test.
 
@@ -74,12 +74,23 @@ single long request, and the server stays responsive while it works.
 Click the **MIDI** badge. Web MIDI works in **Chrome, Edge and Opera** (Firefox needs a permission
 add-on). **Safari and all iPhone/iPad browsers do not support Web MIDI.**
 
-- A built-in mapping for the Hercules DJControl family (Mix, Mix Ultra, Inpulse, Starlight) is used
-  when such a controller is detected: play / cue / sync, volume, crossfader, master, 3-band EQ,
-  pitch fader (14-bit), jog wheels (nudge while playing, scrub while paused) and hot-cue pads, with
-  LED feedback.
-- **Hercules DJControl Mix Ultra:** connect it to the computer with its **USB** cable. Browsers
-  cannot use its Bluetooth mode directly.
+- The built-in Hercules mapping matches the published codes of the **DJControl Mix Ultra** and the
+  DJControl Mix. Connect the Mix Ultra with its **USB** cable; browsers cannot use its Bluetooth.
+
+| Control | What it does |
+| --- | --- |
+| Browse knob, LOAD | Choose a playlist track, load it on that deck |
+| CUE | Stopped: set the cue point here. Playing: stop and return to it. Shift+CUE always returns |
+| Pads 1-8 (Hot Cue mode) | Set a hot cue, then jump to it. Shift+pad forgets it |
+| SYNC | Match tempo and beats to the other deck; lit while the tempos match |
+| Tempo fader | +/-8 %. After SYNC it takes over only once it reaches the current tempo, so nothing jumps |
+| Jog wheel | Playing: nudge. Stopped: scrub. Shift: fast seek |
+| Volume faders, crossfader, master, EQ | As labelled |
+| Centre button | AUTO MIX on/off |
+
+  Loop, FX and Neural Mix pads, the filter knob and headphone (PFL) buttons are not used.
+- Cue points are saved on the server per track (`cues.json` in `DATA_DIR`), so they survive reloads
+  and work in any browser.
 - Any control can be re-assigned with **MIDI Learn** (click an action, move the control). Learned
   controls are stored in the browser; **Reset All Mappings** restores the defaults.
 - If the pitch fader runs the wrong way round, tick **Reverse pitch fader direction**.

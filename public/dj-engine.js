@@ -99,6 +99,7 @@ class DJEngine {
     this._deckVideoIds = this.deckTrack;       // legacy name
     this.cuePoint = { a: 0, b: 0 };
     this.hotcues = { a: {}, b: {} };
+    this.savedCues = {};                       // video id -> { cue, hot: {1..8} }, survives reloads
 
     this.baseRate = { a: 1, b: 1 };            // tempo set by sync / pitch fader / beat-match
     this.playbackRate = this.baseRate;         // legacy name
@@ -324,11 +325,14 @@ class DJEngine {
     this._lockCorr[deck] = 0;
     this._glide[deck] = null;
     this._lastBeat[deck] = -1;
-    this.hotcues[deck] = {};
-    const cue = Number.isFinite(opts.cueAt) ? opts.cueAt : (track?.transitions?.mix_in || 0);
+    const saved = this.savedCues[videoId];
+    this.hotcues[deck] = { ...(saved?.hot || {}) };
+    // The auto-mix picks its own starting point; otherwise the remembered cue wins.
+    const cue = Number.isFinite(opts.cueAt) ? opts.cueAt : (saved?.cue ?? (track?.transitions?.mix_in || 0));
     this.cuePoint[deck] = cue;
 
     this._emit('load', { deck, videoId, track });
+    for (const [n, time] of Object.entries(this.hotcues[deck])) this._emit('hotcue', { deck, num: Number(n), time });
     this._cueVideo(deck, videoId, cue);
 
     try {
@@ -384,7 +388,33 @@ class DJEngine {
     return this.playDeck(deck);
   }
 
-  /** Cue: stop and return to the cue point (the track's first downbeat). */
+  /**
+   * CUE button, as on DJ players: while playing, stop and return to the cue
+   * point; while stopped somewhere else, make this spot the cue point.
+   */
+  pressCue(deck) {
+    const ad = this.audioDecks[deck];
+    if (!ad?.loaded) return;
+    const time = ad.getCurrentTime();
+    if (ad.isPlaying() || ad.hasEnded() || Math.abs(time - this.cuePoint[deck]) < 0.03) {
+      this.cueDeck(deck);
+      return;
+    }
+    this.cuePoint[deck] = time;
+    this._rememberCues(deck, { cue: time });
+    this._log('info', `Deck ${deck.toUpperCase()}: cue point set at ${this._formatTime(time)}`);
+    this._emit('cue-set', { deck, time });
+  }
+
+  _rememberCues(deck, change) {
+    const id = this.deckTrack[deck];
+    if (!id) return;
+    const entry = { ...(this.savedCues[id] || {}), hot: { ...this.hotcues[deck] }, ...change };
+    this.savedCues[id] = entry;
+    this._emit('cues-changed', { videoId: id, cues: entry });
+  }
+
+  /** Stop and return to the cue point. */
   cueDeck(deck) {
     const ad = this.audioDecks[deck];
     if (!ad?.loaded) return;
@@ -483,6 +513,7 @@ class DJEngine {
     const store = this.hotcues[deck];
     if (store[num] === undefined) {
       store[num] = ad.getCurrentTime();
+      this._rememberCues(deck);
       this._log('info', `Deck ${deck.toUpperCase()}: hot cue ${num} set at ${this._formatTime(store[num])}`);
     } else {
       this.seekDeck(deck, store[num]);
@@ -491,7 +522,9 @@ class DJEngine {
   }
 
   clearHotcue(deck, num) {
+    if (this.hotcues[deck][num] === undefined) return;
     delete this.hotcues[deck][num];
+    this._rememberCues(deck);
     this._emit('hotcue', { deck, num, time: undefined });
   }
 

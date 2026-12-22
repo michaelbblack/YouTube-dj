@@ -17,7 +17,10 @@ const MIDI_OPTIONS_KEY = 'ytdj-midi-options-v2';
 
 const MIDI_ACTIONS = [
   { action: 'play', label: 'Play/Pause', perDeck: true, kind: 'button' },
-  { action: 'cue', label: 'Cue (return to cue point)', perDeck: true, kind: 'button' },
+  { action: 'cue', label: 'Cue (set / return)', perDeck: true, kind: 'button' },
+  { action: 'cue_return', label: 'Return to Cue', perDeck: true, kind: 'button' },
+  { action: 'load', label: 'Load Selected Track', perDeck: true, kind: 'button' },
+  { action: 'browse', label: 'Browse Playlist (knob)', perDeck: false, kind: 'relative' },
   { action: 'sync', label: 'Sync BPM', perDeck: true, kind: 'button' },
   { action: 'volume', label: 'Volume Fader', perDeck: true, kind: 'fader' },
   { action: 'crossfader', label: 'Crossfader', perDeck: false, kind: 'fader' },
@@ -26,30 +29,39 @@ const MIDI_ACTIONS = [
   { action: 'eq_mid', label: 'EQ Mid', perDeck: true, kind: 'fader' },
   { action: 'eq_low', label: 'EQ Low', perDeck: true, kind: 'fader' },
   { action: 'jog', label: 'Jog Wheel', perDeck: true, kind: 'relative' },
+  { action: 'seek', label: 'Fast Seek (wheel)', perDeck: true, kind: 'relative' },
   { action: 'pitch', label: 'Pitch/Tempo Fader', perDeck: true, kind: 'fader' },
   { action: 'hotcue1', label: 'Hot Cue 1', perDeck: true, kind: 'button' },
   { action: 'hotcue2', label: 'Hot Cue 2', perDeck: true, kind: 'button' },
   { action: 'hotcue3', label: 'Hot Cue 3', perDeck: true, kind: 'button' },
   { action: 'hotcue4', label: 'Hot Cue 4', perDeck: true, kind: 'button' },
+  { action: 'hotcue5', label: 'Hot Cue 5', perDeck: true, kind: 'button' },
+  { action: 'hotcue6', label: 'Hot Cue 6', perDeck: true, kind: 'button' },
+  { action: 'hotcue7', label: 'Hot Cue 7', perDeck: true, kind: 'button' },
+  { action: 'hotcue8', label: 'Hot Cue 8', perDeck: true, kind: 'button' },
   { action: 'automix', label: 'Auto Mix Toggle', perDeck: false, kind: 'button' },
   { action: 'transition', label: 'Trigger Transition', perDeck: false, kind: 'button' },
 ];
 const MIDI_ACTION_KIND = Object.fromEntries(MIDI_ACTIONS.map((a) => [a.action, a.kind]));
-for (let n = 1; n <= 4; n++) MIDI_ACTION_KIND[`hotcue_clear${n}`] = 'button';
+for (let n = 1; n <= 8; n++) MIDI_ACTION_KIND[`hotcue_clear${n}`] = 'button';
 
 /**
- * Hercules DJControl layout (0-based MIDI channels):
+ * Hercules DJControl layout (0-based MIDI channels), checked against the Mixxx
+ * mappings for the DJControl Mix and the DJControl Mix Ultra (USB 06F8:B131):
  *   ch 0  mixer section      CC 0 crossfader, CC 3 master volume
  *   ch 1  deck A             notes 5/6/7 sync/cue/play, CC 0 volume, CC 2/3/4 EQ low/mid/high,
  *                            CC 8 (+40 LSB) pitch fader, CC 9/10 jog wheel (relative, 1 = cw, 127 = ccw)
  *   ch 2  deck B             same as deck A
- *   ch 6  deck A pads        notes 0-3 hot cues, 8-11 shift+pad (clear)
+ *            shift:           the same controls arrive 3 channels higher (ch 4 / 5)
+ *   ch 6  deck A pads        notes 0-7 hot cues, 8-15 shift+pad (clear)
  *   ch 7  deck B pads        same
  */
 function herculesMapping() {
   const m = {};
   m['0:cc:0'] = { action: 'crossfader' };
   m['0:cc:3'] = { action: 'master' };
+  m['0:cc:1'] = { action: 'browse' };
+  m['0:note:1'] = { action: 'automix' }; // centre (assistant) button
   for (const [ch, deck] of [[1, 'a'], [2, 'b']]) {
     m[`${ch}:note:7`] = { action: 'play', deck };
     m[`${ch}:note:6`] = { action: 'cue', deck };
@@ -61,9 +73,12 @@ function herculesMapping() {
     m[`${ch}:cc:8`] = { action: 'pitch', deck, hires: true };
     m[`${ch}:cc:9`] = { action: 'jog', deck };
     m[`${ch}:cc:10`] = { action: 'jog', deck };
+    m[`${ch}:note:13`] = { action: 'load', deck };
+    m[`${ch + 3}:note:6`] = { action: 'cue_return', deck };
+    m[`${ch + 3}:cc:10`] = { action: 'seek', deck };
   }
   for (const [ch, deck] of [[6, 'a'], [7, 'b']]) {
-    for (let n = 0; n < 4; n++) {
+    for (let n = 0; n < 8; n++) {
       m[`${ch}:note:${n}`] = { action: `hotcue${n + 1}`, deck };
       m[`${ch}:note:${n + 8}`] = { action: `hotcue_clear${n + 1}`, deck };
     }
@@ -131,6 +146,9 @@ class MIDIController {
     this._msb = {};       // "ch:cc" -> last MSB value (for 14-bit controls)
     this._lsb = {};       // "ch:cc" -> last LSB value
     this._pendingLearn = null;
+    this._pickup = {};    // faders waiting to catch up with a value the software changed
+    this.onPickup = null; // ({ deck|null, control, direction }) a fader is not in control yet
+    this.onAppAction = null; // (action, deck, amount) for things outside the engine
     this._ledState = {};
     this._ledTimer = null;
     this._loadUser();
@@ -211,6 +229,7 @@ class MIDIController {
       this.log(`Connected: ${this.getDeviceNames().join(', ')} — using the ${this.profileName} mapping`);
       // Ask the controller to report where its knobs and faders currently are.
       this._sendToController([0xb0, 0x7f, 0x7f]);
+      this._sendToController([0x90, 0x7f, 0x00]); // stop the Mix Ultra's Bluetooth light blinking on USB
       this._ledState = {};
     }
     if (this.onDevicesChanged) this.onDevicesChanged(this.getDeviceNames());
@@ -393,6 +412,24 @@ class MIDIController {
     return v < 64 ? v : v - 128;
   }
 
+  /**
+   * Soft takeover: after the software changed a value (SYNC, a new track, an
+   * automatic fade) the fader takes over again only once it reaches that
+   * value, so touching it never makes the sound jump.
+   * @returns {boolean} whether the fader is in control
+   */
+  _catchUp(control, deck, value, current, tolerance) {
+    const key = deck ? `${control}-${deck}` : control;
+    const p = this._pickup[key];
+    const ok = !p
+      || (p.set !== null && Math.abs(p.set - current) < 1e-6)       // nothing changed since our last move
+      || Math.abs(value - current) <= tolerance                     // reached it
+      || (p.last - current) * (value - current) <= 0;               // moved across it
+    this._pickup[key] = { last: value, set: ok ? value : null };
+    if (this.onPickup) this.onPickup({ control, deck, inControl: ok, direction: value < current ? 'up' : 'down' });
+    return ok;
+  }
+
   _execute(entry, { value, raw, pressed }) {
     const eng = this.engine;
     const deck = entry.deck || 'a';
@@ -406,8 +443,22 @@ class MIDIController {
         eng.togglePlay(deck);
         break;
       case 'cue':
+        eng.pressCue(deck);
+        break;
+      case 'cue_return':
         eng.cueDeck(deck);
         break;
+      case 'load':
+        if (this.onAppAction) this.onAppAction('load', deck);
+        break;
+      case 'browse':
+        if (this.onAppAction) this.onAppAction('browse', null, MIDIController.decodeRelative(raw));
+        break;
+      case 'seek': {
+        const at = eng.audioDecks[deck];
+        if (at?.loaded) eng.seekDeck(deck, at.getCurrentTime() + MIDIController.decodeRelative(raw) * 0.25);
+        break;
+      }
       case 'sync':
         eng.syncDeck(deck);
         break;
@@ -415,7 +466,8 @@ class MIDIController {
         eng.setDeckVolume(deck, v * 100);
         break;
       case 'crossfader':
-        eng.setCrossfade(v * 100);
+        // The auto-mix moves the crossfader itself; do not let the hardware yank it back.
+        if (!eng.autoMixing || this._catchUp('crossfader', null, v * 100, eng.crossfadeValue, 3)) eng.setCrossfade(v * 100);
         break;
       case 'master':
         eng.setMasterVolume(v * 100);
@@ -437,19 +489,33 @@ class MIDIController {
         let offset = (v - 0.5) * 2;
         if (Math.abs(offset) < 0.015) offset = 0; // centre detent
         if (this._options.invertPitch) offset = -offset;
-        eng.setDeckTempo(deck, 1 + offset * 0.08);
+        const rate = 1 + offset * 0.08;
+        const now = Math.max(0.92, Math.min(1.08, eng.baseRate[deck]));
+        if (!eng.audioDecks[deck]?.loaded) this._pickup[`pitch-${deck}`] = { last: rate, set: null };
+        else if (this._catchUp('pitch', deck, rate, now, 0.002)) {
+          eng.setDeckTempo(deck, rate);
+          this._pickup[`pitch-${deck}`].set = rate;
+        }
         break;
       }
       case 'hotcue1':
       case 'hotcue2':
       case 'hotcue3':
       case 'hotcue4':
+      case 'hotcue5':
+      case 'hotcue6':
+      case 'hotcue7':
+      case 'hotcue8':
         eng.hotcue(deck, parseInt(entry.action.slice(-1), 10));
         break;
       case 'hotcue_clear1':
       case 'hotcue_clear2':
       case 'hotcue_clear3':
       case 'hotcue_clear4':
+      case 'hotcue_clear5':
+      case 'hotcue_clear6':
+      case 'hotcue_clear7':
+      case 'hotcue_clear8':
         eng.clearHotcue(deck, parseInt(entry.action.slice(-1), 10));
         break;
       case 'automix':
@@ -477,6 +543,11 @@ class MIDIController {
       const deck = entry.deck || 'a';
       if (entry.action === 'play') on = !!this.engine.audioDecks[deck]?.isPlaying();
       else if (entry.action === 'cue') on = !!this.engine.audioDecks[deck]?.loaded && !this.engine.audioDecks[deck].isPlaying();
+      else if (entry.action === 'sync') {
+        const a = this.engine.getDeckBpm('a');
+        const b = this.engine.getDeckBpm('b');
+        on = !!a && !!b && [0.5, 1, 2].some((m) => Math.abs(a * m - b) < 0.05);
+      } else if (entry.action === 'automix') on = this.engine.autoMixing;
       else if (/^hotcue\d$/.test(entry.action)) on = this.engine.hotcues[deck][parseInt(entry.action.slice(-1), 10)] !== undefined;
       if (on === null || this._ledState[key] === on) continue;
       this._ledState[key] = on;
