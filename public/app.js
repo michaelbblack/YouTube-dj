@@ -68,7 +68,8 @@ engine.init();
 debug.init();
 
 // Browsers only allow audio after a user gesture: unlock on every interaction (it is idempotent).
-for (const type of ['pointerdown', 'keydown', 'touchend']) {
+// Safari accepts mouse-up/click/touch-end but not pointer-down, so listen to all of them.
+for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchend', 'click', 'keydown']) {
   document.addEventListener(type, () => engine.unlockAudio(), { capture: true, passive: true });
 }
 
@@ -105,6 +106,9 @@ function handleEngineEvent(event, data) {
     }
     case 'rate':
       syncTempoSlider(data.deck);
+      break;
+    case 'sound':
+      showSoundState(data);
       break;
     case 'keylock': {
       const btn = $('keylock-btn');
@@ -730,6 +734,28 @@ function setCrossfade(value) {
 
 function setMaster(value) {
   engine.setMasterVolume(parseFloat(value));
+}
+
+const SOUND_TEXT = {
+  idle: 'Sound: nothing playing',
+  ok: 'Sound: playing. If you hear nothing, check this device\u2019s volume, output and tab mute.',
+  blocked: 'Your browser is holding the sound back. Click here to turn it on.',
+  master: 'Silent: the Master volume is at 0.',
+  crossfader: 'Silent: the crossfader is fully on the other deck.',
+  'volume-a': 'Silent: deck A\u2019s volume is at 0.',
+  'volume-b': 'Silent: deck B\u2019s volume is at 0.',
+  source: 'The track is playing but this browser delivers no sound from it. Try Chrome or Edge, and tell the developer which browser this is.',
+};
+
+function showSoundState({ peak, state }) {
+  $('output-fill').style.width = `${Math.min(100, peak * 100)}%`;
+  const btn = $('sound-state');
+  if (btn.dataset.state === state) return;
+  btn.dataset.state = state;
+  btn.textContent = SOUND_TEXT[state];
+  if (state !== 'ok' && state !== 'idle') {
+    debug.log({ time: new Date().toISOString(), type: 'warn', message: `No sound: ${state} (audio engine ${engine.audioContext.state}, ${navigator.userAgent})` });
+  }
 }
 
 function toggleKeyLock() {

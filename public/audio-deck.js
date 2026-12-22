@@ -93,17 +93,18 @@ class AudioDeck {
    * a user gesture.
    */
   unlock() {
-    if (this._unlocked) return;
-    this._unlocked = true;
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-    if (this.videoId || this.audio.getAttribute('src')) return;
+    if (this._unlocked || this._unlocking || this.videoId) return;
+    this._unlocking = true;
+    let p;
     try {
       this.audio.src = SILENT_WAV;
-      const p = this.audio.play();
-      if (p && p.then) {
-        p.then(() => { if (!this.videoId) this.audio.pause(); }).catch(() => {});
-      }
-    } catch { /* not fatal */ }
+      p = this.audio.play();
+    } catch { /* retried on the next gesture */ }
+    Promise.resolve(p).then(() => {
+      this._unlocked = true;
+      if (!this.videoId) this.audio.pause();
+    }, () => { /* this event did not count as a gesture: retry on the next one */ })
+      .then(() => { this._unlocking = false; });
   }
 
   /**
@@ -176,7 +177,7 @@ class AudioDeck {
    */
   play(startTime) {
     if (!this.loaded) return Promise.resolve(false);
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     if (startTime !== undefined && Number.isFinite(startTime)) this.seekTo(startTime);
     let p;
     try {

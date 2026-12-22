@@ -147,6 +147,13 @@ class DJEngine {
     this.limiter.release.value = 0.25;
     this.masterGain.connect(this.limiter);
     this.limiter.connect(this.audioContext.destination);
+    // Watches what really leaves the mixer (see _checkSound).
+    this.outputMeter = this.audioContext.createAnalyser();
+    this.outputMeter.fftSize = 2048;
+    this.limiter.connect(this.outputMeter);
+    this._outputData = new Uint8Array(this.outputMeter.fftSize);
+    // iPhone/iPad: play as media, so the ring/silent switch does not mute it.
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* optional API */ }
 
     this.audioDecks.a = new AudioDeck('a', this.audioContext, this.masterGain);
     this.audioDecks.b = new AudioDeck('b', this.audioContext, this.masterGain);
@@ -172,7 +179,8 @@ class DJEngine {
   /** Call inside a click/tap/key handler so the browser allows audio. */
   unlockAudio() {
     if (!this.audioContext) return;
-    if (this.audioContext.state === 'suspended') this.audioContext.resume().catch(() => {});
+    // Safari also uses the state "interrupted" (a call, another app, a locked screen).
+    if (this.audioContext.state !== 'running') this.audioContext.resume().catch(() => {});
     this.audioDecks.a?.unlock();
     this.audioDecks.b?.unlock();
   }
@@ -343,7 +351,7 @@ class DJEngine {
   async playDeck(deck, startTime) {
     const ad = this.audioDecks[deck];
     if (!ad || !ad.loaded) return false;
-    if (this.audioContext.state === 'suspended') this.audioContext.resume().catch(() => {});
+    if (this.audioContext.state !== 'running') this.audioContext.resume().catch(() => {});
     const ok = await ad.play(startTime);
     if (ok) {
       this._playVideo(deck);
@@ -1129,10 +1137,47 @@ class DJEngine {
 
     if (this._syncLock) this._tickSyncLock(now);
 
+    if (now - (this._lastSoundCheck || 0) >= 250) {
+      this._lastSoundCheck = now;
+      this._checkSound(now);
+    }
+
     if (now - this._lastVideoSync >= VIDEO_SYNC_MS) {
       this._lastVideoSync = now;
       this._syncVideos(now);
     }
+  }
+
+  /**
+   * Is sound really leaving the mixer? If a deck is playing in silence, work
+   * out why, so the page can say so instead of just staying quiet.
+   */
+  _checkSound(now) {
+    let peak = 0;
+    this.outputMeter.getByteTimeDomainData(this._outputData);
+    for (const v of this._outputData) peak = Math.max(peak, Math.abs(v - 128) / 128);
+    const playing = ['a', 'b'].filter((d) => this.audioDecks[d].isPlaying());
+    const running = this.audioContext.state === 'running';
+    if (!playing.length || (running && peak > 0.012)) this._silentSince = null;
+    else if (!this._silentSince) this._silentSince = now;
+
+    let state = 'idle';
+    if (playing.length) {
+      const silentFor = this._silentSince ? now - this._silentSince : 0;
+      state = silentFor < 1500 ? 'ok' : this._silenceReason(playing, running, silentFor);
+      if (!running) this.audioContext.resume().catch(() => {});
+    }
+    this._emit('sound', { peak: running ? peak : 0, state });
+  }
+
+  _silenceReason(playing, running, silentFor) {
+    if (!running) return 'blocked';
+    if (this.masterVolume < 2) return 'master';
+    const x = this._xfadeGains(this.crossfadeValue);
+    if (playing.every((d) => x[d] < 0.02)) return 'crossfader';
+    const down = playing.find((d) => x[d] >= 0.02 && this.deckVolumes[d] < 2);
+    if (down) return `volume-${down}`;
+    return silentFor > 6000 ? 'source' : 'ok'; // a few quiet seconds are normal in music
   }
 
   /** After SYNC: nudge the synced deck until its beats sit on the other deck's beats. */

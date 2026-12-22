@@ -95,6 +95,8 @@
           <div id="master-container">
             <label for="master-vol">Master</label>
             <input type="range" id="master-vol" min="0" max="100" value="100" oninput="setMaster(this.value)" />
+            <div id="output-meter" title="Sound leaving the mixer"><div id="output-fill"></div></div>
+            <button type="button" id="sound-state" data-state="idle" onclick="engine.unlockAudio()">Sound: nothing playing</button>
           </div>
           <div id="transition-info">
             <div id="transition-type">-</div>

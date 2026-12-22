@@ -378,6 +378,24 @@ async function scenarioManual(browser, demo) {
   await sleep(150);
   report.ok(Math.abs(await page.evaluate(() => engine.masterGain.gain.value) - 0.4) < 0.03, 'master volume works');
 
+  // Sound indicator: real output, and an explanation when there is none
+  const sound = (want) => page.waitForFunction((w) => document.getElementById('sound-state').dataset.state === w, want, { timeout: 6000 }).then(() => true, () => false);
+  await setSlider('vol-b', 100);
+  await setSlider('eq-low-b', 100);
+  await setSlider('master-vol', 100);
+  report.ok(await sound('ok') && await page.evaluate(() => parseFloat(document.getElementById('output-fill').style.width) > 0), 'sound leaves the mixer and the output meter moves');
+  await setSlider('vol-b', 0);
+  report.ok(await sound('volume-b'), 'a deck fader at 0 is named as the reason for silence');
+  await setSlider('vol-b', 100);
+  await setSlider('master-vol', 0);
+  report.ok(await sound('master'), 'master at 0 is named as the reason for silence');
+  await setSlider('master-vol', 100);
+  await page.evaluate(() => { const c = engine.audioContext; c.__resume = c.resume; c.resume = () => Promise.reject(new Error('needs a gesture')); return c.suspend(); });
+  report.ok(await sound('blocked'), 'a held-back audio engine is reported');
+  await page.evaluate(() => { engine.audioContext.resume = engine.audioContext.__resume; });
+  await page.click('#sound-state');
+  report.ok(await sound('ok'), 'clicking the message turns the sound on');
+
   // Key lock toggle
   report.ok(await page.evaluate(() => engine.audioDecks.a.audio.preservesPitch === true && document.getElementById('keylock-btn').classList.contains('active')), 'key lock is on by default (pitch is kept when tempo changes)');
   await page.click('#keylock-btn');
@@ -661,6 +679,37 @@ async function scenarioVideo(browser, yt) {
 // Scenario: phone-sized screen
 // ---------------------------------------------------------------------------
 
+function safariGestureInit() {
+  // Safari's rule: audio may start only from click/mouseup/touchend/keydown, not pointer/mouse-down;
+  // an element started that way may be started again later from script.
+  let allowed = false;
+  for (const t of ['pointerdown', 'mousedown', 'pointerup']) window.addEventListener(t, () => { allowed = false; }, true);
+  for (const t of ['mouseup', 'click', 'touchend', 'keydown']) window.addEventListener(t, () => { allowed = true; setTimeout(() => { allowed = false; }, 0); }, true);
+  const blessed = new WeakSet();
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    if (allowed) blessed.add(this);
+    return blessed.has(this) ? play.call(this) : Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+  };
+  const resume = AudioContext.prototype.resume;
+  let ctxOk = false;
+  AudioContext.prototype.resume = function () {
+    if (allowed) ctxOk = true;
+    return ctxOk ? resume.call(this) : Promise.reject(new DOMException('gesture required', 'NotAllowedError'));
+  };
+}
+
+async function scenarioSafari(browser, demo) {
+  report.start('Safari-style sound rules');
+  const { context, page, errors } = await openApp(browser, demo.base, { init: safariGestureInit });
+  await loadOfflineDemo(page);
+  await page.click('#automix-btn');
+  const ok = await page.waitForFunction(() => engine.getState().decks.a.playing && document.getElementById('sound-state').dataset.state === 'ok' && parseFloat(document.getElementById('output-fill').style.width) > 5, null, { timeout: 12000 }).then(() => true, () => false);
+  report.ok(ok, 'AUTO MIX produces sound when pointer-down does not count as a gesture');
+  report.ok(errors.length === 0, 'no JavaScript errors', errors.join(' | ') || 'none');
+  await context.close();
+}
+
 async function scenarioMobile(browser, demo) {
   report.start('Phone layout');
   const { context, page, errors } = await openApp(browser, demo.base, {
@@ -695,12 +744,12 @@ async function main() {
   try {
     let demo;
     let yt;
-    if (['mix', 'manual', 'midi', 'mobile'].some(wants)) {
-      demo = await startServer({ port: 3391, name: 'demo' });
+    if (['mix', 'manual', 'midi', 'mobile', 'safari'].some(wants)) {
+      demo = await startServer({ port: Number(process.env.E2E_PORT || 3391), name: 'demo' });
       servers.push(demo);
     }
     if (['youtube', 'video'].some(wants)) {
-      yt = await startServer({ port: 3392, name: 'youtube', env: { YTDLP_PATH: path.join(ROOT, 'test', 'fixtures', 'fake-yt-dlp.js') } });
+      yt = await startServer({ port: Number(process.env.E2E_PORT || 3391) + 1, name: 'youtube', env: { YTDLP_PATH: path.join(ROOT, 'test', 'fixtures', 'fake-yt-dlp.js') } });
       servers.push(yt);
     }
     if (wants('mix')) await scenarioMix(browser, demo);
@@ -708,6 +757,7 @@ async function main() {
     if (wants('manual')) await scenarioManual(browser, demo);
     if (wants('midi')) await scenarioMidi(browser, demo);
     if (wants('video')) await scenarioVideo(browser, yt);
+    if (wants('safari')) await scenarioSafari(browser, demo);
     if (wants('mobile')) await scenarioMobile(browser, demo);
   } finally {
     await browser.close();
